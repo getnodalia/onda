@@ -165,7 +165,7 @@ impl LoudnessMeter {
                 .windows(4)
                 .filter(|&e| e > threshold)
                 .fold((0.0, 0u64), |(s, n), e| (s + e, n + 1));
-            (n > 0).then(|| sum / n as f64)
+            (n > 0).then_some(sum / n as f64)
         };
         let relative = gated(absolute)? * 0.1;
         gated(relative.max(absolute)).map(energy_to_lufs)
