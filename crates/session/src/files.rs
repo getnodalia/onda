@@ -34,7 +34,7 @@ fn stem(path: &Path) -> String {
 }
 
 /// A name safe to use in a file name on every system.
-fn safe(name: &str) -> String {
+pub(crate) fn safe(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -172,20 +172,22 @@ pub(crate) fn open(path: &Path, recover: bool) -> Result<(Session, Vec<String>),
         } else {
             load_audio(&target, session.project.sample_rate).map_err(|e| e.0)
         };
-        let audio = match loaded {
+        match loaded {
             Ok(audio) => {
+                session.hold_audio(m.id, audio);
                 session.on_disk.insert(m.id, target);
-                audio
             }
             Err(e) => {
                 warnings.push(format!("audio {:?} is missing: {e}", m.name));
-                AudioData {
-                    sample_rate: session.project.sample_rate,
-                    channels: vec![Vec::new()],
-                }
+                session.hold_audio(
+                    m.id,
+                    AudioData {
+                        sample_rate: session.project.sample_rate,
+                        channels: vec![Vec::new()],
+                    },
+                );
             }
-        };
-        session.hold_audio(m.id, audio);
+        }
     }
     session.path = Some(path.to_path_buf());
     if recover {
@@ -294,6 +296,7 @@ pub(crate) fn place_audio(
                     fade_out: 0,
                     reverse: false,
                 }),
+                muted: false,
             },
         );
         Ok((track, clip, media))
@@ -381,6 +384,7 @@ pub(crate) fn import_midi(
                     length: end.div_ceil(bar.max(1)).max(1) * bar,
                     notes,
                 }),
+                muted: false,
             });
             project.tracks.push(track);
             made.push(id);

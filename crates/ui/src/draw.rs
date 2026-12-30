@@ -44,7 +44,8 @@ pub(crate) fn chip(
     lit: Color,
     c: &crate::theme::Colors,
 ) {
-    let fill = if on { lit } else { c.control };
+    // A shade off whatever card the chip sits on, in both themes.
+    let fill = if on { lit } else { c.control.mix(c.text, 0.08) };
     p.fill(r, 4.0, fill);
     let ink = if on { c.on_accent } else { c.dim };
     label(

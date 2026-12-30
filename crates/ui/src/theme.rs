@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! NDL colours for the widgets drawn on Nodui.
 
-use nodalia_theme::{Mode, Palette, Rgba};
+use nodalia_theme::{Accent, Mode, Palette, Rgba};
 use nodui_kit_core::scene::Color;
 
 pub(crate) fn color(c: Rgba) -> Color {
@@ -11,6 +11,9 @@ pub(crate) fn color(c: Rgba) -> Color {
 /// The colours the arrangement, mixer and piano roll draw with.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Colors {
+    pub dark: bool,
+    pub hover: Color,
+    pub selection: Color,
     pub panel: Color,
     pub raised: Color,
     pub sunken: Color,
@@ -30,8 +33,11 @@ pub(crate) struct Colors {
 
 impl Colors {
     pub fn new(mode: Mode) -> Self {
-        let p: Palette = *mode.palette();
+        let p: Palette = palette(mode);
         Self {
+            dark: mode.is_dark(),
+            hover: color(p.control_bg_hover),
+            selection: color(p.selection_bg),
             panel: color(p.surface_panel),
             raised: color(p.surface_raised),
             sunken: color(p.surface_sunken),
@@ -49,6 +55,16 @@ impl Colors {
             success: color(p.status_success_fg),
         }
     }
+}
+
+/// Onda's palette: the NDL one with Onda's accent.
+pub(crate) fn palette(mode: Mode) -> Palette {
+    mode.palette_with(Accent::Onda)
+}
+
+/// The palette of a light or a dark window.
+pub(crate) fn palette_of(dark: bool) -> Palette {
+    palette(if dark { Mode::Dark } else { Mode::Light })
 }
 
 /// A track's own colour.

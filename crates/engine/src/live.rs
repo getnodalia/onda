@@ -21,6 +21,7 @@ enum Command {
     Stop,
     Seek(u64),
     SetLoop(Option<(u64, u64)>),
+    Metronome(bool),
     Note { track: Id, pitch: u8, velocity: u8 },
 }
 
@@ -134,6 +135,10 @@ impl Controller {
         self.send(Command::SetLoop(region));
     }
 
+    pub fn set_metronome(&self, on: bool) {
+        self.send(Command::Metronome(on));
+    }
+
     pub fn note(&self, track: Id, pitch: u8, velocity: u8) {
         self.send(Command::Note {
             track,
@@ -205,6 +210,11 @@ impl Processor {
                 Command::SetLoop(region) => {
                     if let Some(engine) = &mut self.engine {
                         engine.set_loop(region);
+                    }
+                }
+                Command::Metronome(on) => {
+                    if let Some(engine) = &mut self.engine {
+                        engine.set_metronome(on);
                     }
                 }
                 Command::Note {

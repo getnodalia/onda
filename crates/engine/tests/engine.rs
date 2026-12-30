@@ -243,3 +243,83 @@ fn reloading_the_project_keeps_what_was_sounding() {
         "the tail was cut: {before} then {after}"
     );
 }
+
+fn instrument(b: &mut Builder, kind: InstrumentKind, params: &[(&str, f32)]) -> u64 {
+    let track = b.track(TrackKind::Instrument);
+    if let Some(i) = &mut b.get(track).instrument {
+        i.kind = kind;
+        i.params = params.iter().map(|&(k, v)| (k.into(), v)).collect();
+    }
+    b.notes(track, 0, PPQ, &[(0, PPQ / 2, 57)]);
+    track
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |m, x| m.max(x.abs()))
+}
+
+#[test]
+fn every_instrument_sounds_and_stays_finite_at_its_extremes() {
+    for kind in InstrumentKind::ALL {
+        for value in [-1e30f32, 0.0, 1e30] {
+            let mut b = Builder::default();
+            let params: Vec<(&str, f32)> = onda_engine::instrument_params(kind)
+                .iter()
+                .filter(|p| p.id != "gain_db")
+                .map(|p| (p.id, value))
+                .collect();
+            instrument(&mut b, kind, &params);
+            assert!(mix(&b).iter().all(|x| x.is_finite()), "{kind:?} {value}");
+        }
+        if kind != InstrumentKind::Sampler {
+            let mut b = Builder::default();
+            instrument(&mut b, kind, &[]);
+            assert!(peak(&mix(&b)) > 0.001, "{kind:?} is silent");
+        }
+    }
+}
+
+#[test]
+fn unison_and_fm_change_the_sound_and_render_the_same_every_time() {
+    let sound = |kind, params: &[(&str, f32)]| {
+        let mut b = Builder::default();
+        instrument(&mut b, kind, params);
+        mix(&b)
+    };
+    let plain = sound(InstrumentKind::Synth, &[]);
+    let wide = sound(InstrumentKind::Synth, &[("unison", 7.0), ("sub", 50.0)]);
+    assert_ne!(plain, wide);
+    assert_eq!(
+        wide,
+        sound(InstrumentKind::Synth, &[("unison", 7.0), ("sub", 50.0)])
+    );
+    let dull = sound(InstrumentKind::Fm, &[("index", 0.0)]);
+    let bright = sound(InstrumentKind::Fm, &[("index", 8.0)]);
+    assert_ne!(dull, bright);
+}
+
+#[test]
+fn the_metronome_clicks_on_beats_only_while_playing() {
+    let b = Builder::default();
+    let mut engine = Engine::new(&b.project, &b.media).unwrap();
+    let (mut l, mut r) = (vec![0.0; 48_000], vec![0.0; 48_000]);
+    engine.set_metronome(true);
+    engine.process(&mut l, &mut r);
+    assert_eq!(peak(&l), 0.0);
+    engine.play();
+    engine.process(&mut l, &mut r);
+    // 120 BPM: a beat every 24 000 samples, silent between them.
+    assert!(peak(&l[..2_000]) > 0.05);
+    assert_eq!(peak(&l[4_000..23_000]), 0.0);
+    assert!(peak(&l[24_000..26_000]) > 0.05);
+    engine.set_metronome(false);
+    engine.process(&mut l, &mut r);
+    assert_eq!(peak(&l), 0.0);
+}
+
+#[test]
+fn renders_have_no_metronome() {
+    let mut b = Builder::default();
+    b.audio(0, vec![vec![0.0; 48_000]]);
+    assert_eq!(peak(&mix(&b)), 0.0);
+}

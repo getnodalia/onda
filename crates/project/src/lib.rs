@@ -146,16 +146,19 @@ pub enum InstrumentKind {
     Synth,
     Sampler,
     Drums,
+    /// Two-operator frequency modulation.
+    Fm,
 }
 
 impl InstrumentKind {
-    pub const ALL: [Self; 3] = [Self::Synth, Self::Sampler, Self::Drums];
+    pub const ALL: [Self; 4] = [Self::Synth, Self::Sampler, Self::Drums, Self::Fm];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Synth => "synth",
             Self::Sampler => "sampler",
             Self::Drums => "drums",
+            Self::Fm => "fm",
         }
     }
 
@@ -197,6 +200,9 @@ pub struct Clip {
     pub name: String,
     pub start: Tick,
     pub content: Content,
+    /// A muted clip is kept but not heard.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

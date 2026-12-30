@@ -7,13 +7,17 @@ engine. In early development; there is no release yet.
 
 - **Tracks:** audio, instrument and bus tracks, sends (pre or post fader), buses feeding buses, solo,
   mute, volume and pan, automation, markers and a loop.
-- **Audio editing:** import WAV, AIFF and FLAC; move, trim, split, duplicate, fades, clip gain and
-  reverse. Nothing rewrites the source file.
+- **Arranging:** pointer, pencil, knife, eraser and mute tools; multiple selection, copy and paste,
+  grid snapping, volume automation drawn on the track.
+- **Audio editing:** import WAV, AIFF and FLAC; move, trim, split, duplicate, fades, clip gain,
+  reverse, normalise, time-stretch and pitch shift. Nothing rewrites the source file.
 - **MIDI:** a piano roll (notes, lengths, velocity), quantise, MIDI file import and export.
-- **Sound:** Onda's synthesiser, sampler and drum kit; utility, equaliser, compressor, limiter, gate,
-  delay, reverb and saturator, with plug-in latency compensated between tracks.
-- **Mixing and export:** a mixer with meters; export WAV, AIFF or FLAC (16, 24, 32 bit) and measure
-  loudness (BS.1770: integrated, range, true peak).
+- **Sound:** Onda's synthesiser, FM synthesiser, sampler and drum kit; utility, equaliser,
+  compressor, limiter, gate, delay, reverb, saturator, chorus, phaser, auto filter, tremolo and bit
+  crusher, edited with knobs in a device rack, with plug-in latency compensated between tracks.
+- **Mixing and export:** a mixer with inserts, sends and meters; a metronome; export WAV, AIFF or
+  FLAC (16, 24, 32 bit), one file per track (stems), and measure loudness (BS.1770: integrated,
+  range, true peak).
 - **Safety:** 200 steps of undo, autosave every minute with recovery, and files replaced only once
   complete.
 - **Headless:** `onda-cli` runs every edit command, renders, converts and measures.
@@ -22,8 +26,8 @@ The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No third-party plug-ins (VST, CLAP, LV2), no time-stretching, no MIDI keyboard input, no
-latency compensation for recording, and automation can only be edited from the command line.
+No third-party plug-ins (VST, CLAP, LV2), no warping to the tempo, no MIDI keyboard input, no
+latency compensation for recording, and only volume can be automated.
 Recording and playback have not been tried on real hardware yet. See [docs/gaps.md](docs/gaps.md) and
 [ROADMAP.md](ROADMAP.md).
 

@@ -66,6 +66,7 @@ impl Engine {
         let latency = compensate(&mut strips);
         debug_assert!(rate > 0);
         let mut engine = Self {
+            click: crate::Click::new(project.tempo.clone()),
             sample_rate: rate,
             strips,
             position: 0,
@@ -140,7 +141,7 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
     let rate = project.sample_rate;
     let mut clips = Vec::new();
     let mut events = Vec::new();
-    for clip in &track.clips {
+    for clip in track.clips.iter().filter(|c| !c.muted) {
         match &clip.content {
             Content::Audio(a) => {
                 let audio = media.get(&a.media).ok_or_else(|| {

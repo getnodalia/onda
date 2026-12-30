@@ -17,6 +17,7 @@ use std::sync::Arc;
 use onda_dsp::{Effect, EffectKind, ParamInfo, db_to_gain, pan_gains};
 use onda_media::AudioData;
 use onda_project::Id;
+use onda_time::TempoMap;
 
 pub use instruments::{VOICES, instrument_params};
 pub use live::{Controller, Processor, live};
@@ -304,9 +305,74 @@ impl Strip {
     }
 }
 
+/// The metronome: where the beats fall, and the click that is sounding.
+#[derive(Debug)]
+pub(crate) struct Click {
+    pub tempo: TempoMap,
+    pub on: bool,
+    left: u32,
+    length: u32,
+    phase: f32,
+    step: f32,
+}
+
+impl Click {
+    pub fn new(tempo: TempoMap) -> Self {
+        Self {
+            tempo,
+            on: false,
+            left: 0,
+            length: 1,
+            phase: 0.0,
+            step: 0.0,
+        }
+    }
+
+    /// Add the click to the output, starting a new one on every beat in the range.
+    fn mix(&mut self, position: u64, rate: u32, left: &mut [f32], right: &mut [f32]) {
+        let beat = self.tempo.signature.ticks_per_beat().max(1);
+        let bar = u64::from(self.tempo.signature.beats.max(1));
+        let end = position.saturating_add(left.len() as u64);
+        let mut n = self.tempo.tick_at(position, rate) / beat;
+        let mut next = self.tempo.sample_at(n.saturating_mul(beat), rate);
+        // A beat at or just before the first sample has been clicked already.
+        let mut guard = 0;
+        while next < position && guard < 4 {
+            n += 1;
+            next = self.tempo.sample_at(n.saturating_mul(beat), rate);
+            guard += 1;
+        }
+        for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+            let at = position.saturating_add(i as u64);
+            if at == next && at < end {
+                let hz = if n.is_multiple_of(bar) {
+                    1_760.0
+                } else {
+                    1_175.0
+                };
+                self.length = (rate / 25).max(1);
+                self.left = self.length;
+                self.phase = 0.0;
+                self.step = core::f32::consts::TAU * hz / rate.max(1) as f32;
+                n += 1;
+                next = self.tempo.sample_at(n.saturating_mul(beat), rate);
+            }
+            if self.left > 0 {
+                let fade = self.left as f32 / self.length as f32;
+                let sample = self.phase.sin() * fade * fade * 0.4;
+                self.phase += self.step;
+                self.left -= 1;
+                *l += sample;
+                *r += sample;
+            }
+        }
+    }
+}
+
 /// A compiled project, ready to play.
 #[derive(Debug)]
 pub struct Engine {
+    pub(crate) click: Click,
     pub(crate) sample_rate: u32,
     /// Strips in mixing order; the master is last.
     pub(crate) strips: Vec<Strip>,
@@ -332,6 +398,11 @@ impl Engine {
 
     pub fn playing(&self) -> bool {
         self.playing
+    }
+
+    /// Click on every beat while playing. It is never part of a render unless turned on.
+    pub fn set_metronome(&mut self, on: bool) {
+        self.click.on = on;
     }
 
     pub fn play(&mut self) {
@@ -383,6 +454,7 @@ impl Engine {
     /// faders were), so an edit while playing is not heard as a restart. Nothing is allocated:
     /// state is swapped, and `old` is only good to be dropped afterwards.
     pub(crate) fn inherit(&mut self, old: &mut Engine) {
+        self.click.on = old.click.on;
         if old.sample_rate != self.sample_rate {
             return;
         }
@@ -451,6 +523,7 @@ impl Engine {
         let mut done = 0;
         while done < total {
             let mut frames = (total - done).min(CHUNK);
+            let from = self.position;
             if self.playing
                 && let Some((start, end)) = self.loop_region
                 && self.position < end
@@ -474,6 +547,15 @@ impl Engine {
             ) {
                 l.copy_from_slice(master.left.get(..frames).unwrap_or(&[]));
                 r.copy_from_slice(master.right.get(..frames).unwrap_or(&[]));
+            }
+            if self.click.on
+                && self.playing
+                && let (Some(l), Some(r)) = (
+                    left.get_mut(done..done + frames),
+                    right.get_mut(done..done + frames),
+                )
+            {
+                self.click.mix(from, self.sample_rate, l, r);
             }
             done += frames;
         }

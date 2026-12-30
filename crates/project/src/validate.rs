@@ -356,6 +356,7 @@ mod tests {
                 fade_out: 100,
                 reverse: false,
             }),
+            muted: false,
         });
         a.lanes.push(Lane {
             target: Target::Volume,

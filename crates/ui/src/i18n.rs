@@ -93,6 +93,7 @@ mod tests {
             InstrumentKind::Synth,
             InstrumentKind::Sampler,
             InstrumentKind::Drums,
+            InstrumentKind::Fm,
         ]
         .into_iter()
         .flat_map(|k| instrument_params(k));

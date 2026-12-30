@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::PathBuf;
 
@@ -36,6 +36,13 @@ fn mix(s: &Session) -> Vec<Vec<f32>> {
     render(s.project(), s.media(), RenderOptions::default())
         .unwrap()
         .channels
+}
+
+/// The project as a person sees it: the id counter only ever goes up, so undo leaves it.
+fn content(s: &Session) -> onda_project::Project {
+    let mut p = s.project().clone();
+    p.next_id = 0;
+    p
 }
 
 fn demo() -> Session {
@@ -75,7 +82,7 @@ fn saving_and_opening_renders_the_same_samples() {
 #[test]
 fn every_edit_can_be_undone_and_redone() {
     let mut s = demo();
-    let start = s.project().clone();
+    let start = content(&s);
     let track = s.project().tracks[0].id;
     let clip = s.project().tracks[0].clips[0].id;
     let edits = [
@@ -89,15 +96,15 @@ fn every_edit_can_be_undone_and_redone() {
     for (id, params) in &edits {
         run(&mut s, id, params.clone());
     }
-    let end = s.project().clone();
+    let end = content(&s);
     for _ in &edits {
         run(&mut s, "edit.undo", json!({}));
     }
-    assert_eq!(s.project(), &start);
+    assert_eq!(content(&s), start);
     for _ in &edits {
         run(&mut s, "edit.redo", json!({}));
     }
-    assert_eq!(s.project(), &end);
+    assert_eq!(content(&s), end);
 }
 
 #[test]
@@ -177,7 +184,7 @@ fn trimming_and_extending_back_restores_the_clip() {
 #[test]
 fn hostile_parameters_are_refused_and_change_nothing() {
     let mut s = demo();
-    let start = s.project().clone();
+    let start = content(&s);
     let values = [
         json!(null),
         json!(-1),
@@ -217,11 +224,15 @@ fn hostile_parameters_are_refused_and_change_nothing() {
         "new_pitch",
         "strength",
         "sample_rate",
+        "ratio",
+        "semitones",
+        "muted",
+        "color",
     ];
     for command in COMMANDS {
         // Commands that touch files are covered below.
         if command.id.starts_with("file.")
-            || command.id.starts_with("m") && command.id.contains('i')
+            || ["media.import", "midi.import", "midi.export"].contains(&command.id)
         {
             continue;
         }
@@ -251,6 +262,7 @@ fn hostile_parameters_are_refused_and_change_nothing() {
                     "track": track, "clip": clip, "at": value, "start": value, "end": value,
                     "length": value, "grid": value, "pitch": value, "value": value,
                     "target": "volume", "bpm": value, "index": value,
+                    "ratio": value, "semitones": value, "muted": value, "color": value,
                 }),
             );
         }
@@ -260,7 +272,7 @@ fn hostile_parameters_are_refused_and_change_nothing() {
     while s.can_undo().is_some() {
         run(&mut s, "edit.undo", json!({}));
     }
-    assert_eq!(s.project(), &start);
+    assert_eq!(content(&s), start);
 }
 
 #[test]
@@ -383,4 +395,208 @@ fn export_import_and_midi_round_trip() {
     assert_eq!(notes.project().tempo.milli_bpm_at(0), 108_000);
     let report = run(&mut s, "analyze.loudness", json!({}));
     assert!(report["integrated_lufs"].as_f64().unwrap() < -5.0);
+}
+
+/// The first clip of the track called `name`.
+fn first_clip(s: &Session, name: &str) -> u64 {
+    let track = s.project().tracks.iter().find(|t| t.name == name).unwrap();
+    track.clips[0].id
+}
+
+fn peak(audio: &[Vec<f32>]) -> f32 {
+    audio.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()))
+}
+
+fn audio_clip(s: &Session, id: u64) -> onda_project::AudioClip {
+    match s.project().clip(id).unwrap().content {
+        onda_project::Content::Audio(a) => a,
+        onda_project::Content::Midi(_) => panic!("not audio"),
+    }
+}
+
+#[test]
+fn normalize_brings_the_peak_to_just_under_full_scale() {
+    let mut s = demo();
+    let clip = first_clip(&s, "Shaker");
+    let out = run(&mut s, "clip.normalize", json!({ "clip": clip }));
+    let gain = out["gain_db"].as_f64().unwrap() as f32;
+    let media = &s.media()[&audio_clip(&s, clip).media];
+    let loudest = peak(&media.channels) * 10f32.powf(gain / 20.0);
+    assert!(
+        (loudest - 10f32.powf(-0.1 / 20.0)).abs() < 1e-3,
+        "{loudest}"
+    );
+}
+
+#[test]
+fn stretching_and_transposing_make_new_audio_and_undo_brings_the_old_back() {
+    let mut s = demo();
+    let clip = first_clip(&s, "Shaker");
+    run(
+        &mut s,
+        "clip.set",
+        json!({ "clip": clip, "fade_in_s": 0.5 }),
+    );
+    let before = audio_clip(&s, clip);
+    let heard = mix(&s);
+    run(
+        &mut s,
+        "clip.stretch",
+        json!({ "clip": clip, "ratio": 1.5 }),
+    );
+    let stretched = audio_clip(&s, clip);
+    assert_ne!(stretched.media, before.media);
+    assert_eq!(stretched.frames, before.frames * 3 / 2);
+    assert_eq!(stretched.fade_in, before.fade_in * 3 / 2);
+    run(
+        &mut s,
+        "clip.pitch",
+        json!({ "clip": clip, "semitones": 3 }),
+    );
+    assert_eq!(audio_clip(&s, clip).frames, stretched.frames);
+    assert_ne!(audio_clip(&s, clip).media, stretched.media);
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(audio_clip(&s, clip), before);
+    assert_eq!(mix(&s), heard);
+}
+
+#[test]
+fn ids_are_never_reused_after_undo() {
+    let mut s = demo();
+    let first = run(&mut s, "track.add", json!({ "kind": "audio" }))["track"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "edit.undo", json!({}));
+    let second = run(&mut s, "track.add", json!({ "kind": "audio" }))["track"]
+        .as_u64()
+        .unwrap();
+    assert!(second > first, "{first} then {second}");
+}
+
+#[test]
+fn a_duplicated_track_has_its_own_ids_and_plays_the_same() {
+    let mut s = demo();
+    let lead = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.name == "Lead")
+        .unwrap();
+    let (id, clips) = (lead.id, lead.clips.len());
+    let new = run(&mut s, "track.duplicate", json!({ "track": id }))["track"]
+        .as_u64()
+        .unwrap();
+    s.project().validate().unwrap();
+    let copy = s.project().tracks.iter().find(|t| t.id == new).unwrap();
+    assert_eq!(copy.name, "Lead 2");
+    assert_eq!(copy.clips.len(), clips);
+    let original = s.project().tracks.iter().find(|t| t.id == id).unwrap();
+    assert!(
+        copy.clips
+            .iter()
+            .zip(&original.clips)
+            .all(|(a, b)| a.id != b.id)
+    );
+    assert!(
+        copy.inserts
+            .iter()
+            .zip(&original.inserts)
+            .all(|(a, b)| a.id != b.id)
+    );
+}
+
+#[test]
+fn a_clip_can_be_pasted_and_a_bad_one_is_refused() {
+    let mut s = demo();
+    let id = first_clip(&s, "Bass");
+    let clip = serde_json::to_value(s.project().clip(id).unwrap()).unwrap();
+    let track = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.name == "Lead")
+        .unwrap()
+        .id;
+    let new = run(
+        &mut s,
+        "clip.insert",
+        json!({ "track": track, "at": 40, "clip": clip }),
+    )["clip"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(new, id);
+    assert!(s.project().clip(new).is_some());
+    let before = content(&s);
+    let bad = json!({ "id": 1, "name": "", "start": 0,
+        "content": { "audio": { "media": 999_999, "offset": 0, "frames": 100,
+            "gain_db": 0.0, "fade_in": 0, "fade_out": 0, "reverse": false } } });
+    for clip in [bad, json!(null), json!("x"), json!({})] {
+        let out = s.execute(
+            "clip.insert",
+            &json!({ "track": track, "at": 0, "clip": clip }),
+        );
+        assert!(out.is_err(), "{clip}");
+    }
+    assert_eq!(content(&s), before);
+}
+
+#[test]
+fn a_muted_clip_is_silent() {
+    let mut s = Session::default();
+    let track = run(&mut s, "track.add", json!({ "kind": "instrument" }))["track"]
+        .as_u64()
+        .unwrap();
+    let clip = run(
+        &mut s,
+        "clip.add_midi",
+        json!({ "track": track, "at": 0, "length": 4 }),
+    )["clip"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "note.add",
+        json!({ "clip": clip, "at": 0, "length": 1, "pitch": 60 }),
+    );
+    assert!(peak(&mix(&s)) > 0.01);
+    run(&mut s, "clip.set", json!({ "clip": clip, "muted": true }));
+    assert!(peak(&mix(&s)) < 1e-6);
+}
+
+#[test]
+fn transposing_notes_moves_them_and_stops_at_the_ends() {
+    let mut s = demo();
+    let clip = first_clip(&s, "Bass");
+    let pitches = |s: &Session| match &s.project().clip(clip).unwrap().content {
+        onda_project::Content::Midi(m) => m.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+        onda_project::Content::Audio(_) => panic!("not midi"),
+    };
+    let before = pitches(&s);
+    run(
+        &mut s,
+        "midi.transpose",
+        json!({ "clip": clip, "semitones": 12 }),
+    );
+    let after = pitches(&s);
+    assert!(after.iter().zip(&before).all(|(a, b)| *a == *b + 12));
+    let out = s.execute("midi.transpose", &json!({ "clip": clip, "semitones": 200 }));
+    assert!(out.is_err());
+    assert_eq!(pitches(&s), after);
+}
+
+#[test]
+fn stems_are_one_file_per_playing_track_all_the_same_length() {
+    let dir = Folder::new("stems");
+    let mut s = demo();
+    let out = run(&mut s, "file.stems", json!({ "path": dir.file("out") }));
+    let files = out["files"].as_array().unwrap();
+    assert_eq!(files.len(), 5);
+    let mut lengths = Vec::new();
+    for file in files {
+        let path = std::path::Path::new(file.as_str().unwrap());
+        let (audio, _) = onda_media::read_file(path).unwrap();
+        lengths.push(audio.frames());
+    }
+    assert!(lengths.windows(2).all(|w| w[0] == w[1]), "{lengths:?}");
 }

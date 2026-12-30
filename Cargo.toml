@@ -28,7 +28,7 @@ nodui-kit-core = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa92
 nodui-kit-egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
 eframe = "0.37"
 egui = "0.37"
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "011120c7b1f10d776bd5383918013b0120861979", features = ["egui", "creator"] }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2", features = ["egui", "creator"] }
 cpal = "0.18"
 
 [workspace.lints.rust]
