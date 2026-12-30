@@ -15,7 +15,7 @@ use nodui_kit_egui::Host;
 use onda_engine::{Controller, live};
 use onda_io::{Output, Recorder};
 use onda_media::AudioData;
-use onda_project::{Content, Id, Project, TrackKind};
+use onda_project::{Content, EXTENSION, Id, Project, TrackKind};
 use onda_session::{Session, newer_autosave};
 use onda_time::Tick;
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ pub struct Options {
 
 /// Where work with no project file is autosaved (plus `.autosave`).
 fn untitled_path() -> PathBuf {
-    state_dir().join("untitled.onda")
+    state_dir().join("untitled.ond")
 }
 
 /// Something that would lose unsaved changes and waits for an answer.
@@ -681,10 +681,10 @@ impl App {
     pub(crate) fn save(&mut self, ask: bool) -> bool {
         let path = if ask || self.session.path().is_none() {
             let lang = self.lang();
-            let name = format!("{}.onda", self.project_name());
+            let name = format!("{}.ond", self.project_name());
             let Some(path) = rfd::FileDialog::new()
                 .set_title(lang.tr("Save project"))
-                .add_filter("Onda", &["onda"])
+                .add_filter("Onda", &[EXTENSION])
                 .set_file_name(name)
                 .save_file()
             else {
@@ -716,7 +716,7 @@ impl App {
             Cmd::Open => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(lang.tr("Open project"))
-                    .add_filter("Onda", &["onda"])
+                    .add_filter("Onda", &[EXTENSION])
                     .pick_file()
                 {
                     self.guarded(ctx, Pending::Open(path));
@@ -1140,7 +1140,7 @@ impl App {
             let params =
                 json!({ "path": path.to_string_lossy(), "at": beats(self.position_tick()) });
             match extension.as_str() {
-                "onda" => self.guarded(ctx, Pending::Open(path)),
+                EXTENSION => self.guarded(ctx, Pending::Open(path)),
                 "mid" | "midi" => {
                     self.execute("midi.import", &params);
                 }

@@ -59,14 +59,14 @@ fn saving_and_opening_renders_the_same_samples() {
     let dir = Folder::new("save");
     let mut s = demo();
     let written = run(&mut s, "file.save", json!({ "path": dir.file("song") }));
-    assert!(written["path"].as_str().unwrap().ends_with("song.onda"));
+    assert!(written["path"].as_str().unwrap().ends_with("song.ond"));
     assert!(!s.dirty());
     let before = mix(&s);
     let mut opened = Session::default();
     let out = run(
         &mut opened,
         "file.open",
-        json!({ "path": dir.file("song.onda") }),
+        json!({ "path": dir.file("song.ond") }),
     );
     assert_eq!(out["warnings"], json!([]));
     assert_eq!(mix(&opened), before);
@@ -267,7 +267,7 @@ fn hostile_parameters_are_refused_and_change_nothing() {
 fn a_broken_project_is_reported_and_its_autosave_recovers_it() {
     let dir = Folder::new("recover");
     let mut s = demo();
-    run(&mut s, "file.save", json!({ "path": dir.file("a.onda") }));
+    run(&mut s, "file.save", json!({ "path": dir.file("a.ond") }));
     let track = s.project().tracks[0].id;
     run(
         &mut s,
@@ -275,33 +275,33 @@ fn a_broken_project_is_reported_and_its_autosave_recovers_it() {
         json!({ "track": track, "name": "Changed" }),
     );
     std::thread::sleep(std::time::Duration::from_millis(20));
-    s.autosave(&dir.0.join("unused.onda")).unwrap();
-    let good = std::fs::read(dir.file("a.onda")).unwrap();
-    std::fs::write(dir.file("a.onda"), &good[..good.len() / 2]).unwrap();
+    s.autosave(&dir.0.join("unused.ond")).unwrap();
+    let good = std::fs::read(dir.file("a.ond")).unwrap();
+    std::fs::write(dir.file("a.ond"), &good[..good.len() / 2]).unwrap();
     // The damaged file is now newer than the autosave; make the autosave newer again.
     std::thread::sleep(std::time::Duration::from_millis(20));
-    s.autosave(&dir.0.join("unused.onda")).unwrap();
+    s.autosave(&dir.0.join("unused.ond")).unwrap();
     let mut other = Session::default();
     assert!(
         other
-            .execute("file.open", &json!({ "path": dir.file("a.onda") }))
+            .execute("file.open", &json!({ "path": dir.file("a.ond") }))
             .is_err()
     );
     run(
         &mut other,
         "file.open",
-        json!({ "path": dir.file("a.onda"), "recover": true }),
+        json!({ "path": dir.file("a.ond"), "recover": true }),
     );
     assert_eq!(other.project().tracks[0].name, "Changed");
     assert!(other.dirty());
     run(&mut other, "file.save", json!({}));
-    assert!(!autosave_path(&dir.0.join("a.onda")).exists());
+    assert!(!autosave_path(&dir.0.join("a.ond")).exists());
 }
 
 #[test]
 fn work_never_saved_is_recovered_without_taking_a_file_and_can_be_given_up() {
     let dir = Folder::new("untitled");
-    let fallback = dir.0.join("untitled.onda");
+    let fallback = dir.0.join("untitled.ond");
     let mut s = demo();
     run(
         &mut s,
@@ -321,7 +321,7 @@ fn work_never_saved_is_recovered_without_taking_a_file_and_can_be_given_up() {
     run(
         &mut other,
         "file.save",
-        json!({ "path": dir.file("c.onda") }),
+        json!({ "path": dir.file("c.ond") }),
     );
     assert!(
         !autosave_path(&fallback).exists(),
@@ -337,13 +337,13 @@ fn work_never_saved_is_recovered_without_taking_a_file_and_can_be_given_up() {
 fn missing_audio_is_a_warning_and_the_rest_still_plays() {
     let dir = Folder::new("missing");
     let mut s = demo();
-    run(&mut s, "file.save", json!({ "path": dir.file("b.onda") }));
+    run(&mut s, "file.save", json!({ "path": dir.file("b.ond") }));
     std::fs::remove_dir_all(dir.file("b Media")).unwrap();
     let mut other = Session::default();
     let out = run(
         &mut other,
         "file.open",
-        json!({ "path": dir.file("b.onda") }),
+        json!({ "path": dir.file("b.ond") }),
     );
     assert_eq!(out["warnings"].as_array().unwrap().len(), 1);
     assert!(!mix(&other)[0].is_empty());

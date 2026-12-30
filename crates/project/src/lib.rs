@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use onda_time::{TempoMap, Tick};
 use serde::{Deserialize, Serialize};
 
-pub use file::{FORMAT, FORMAT_VERSION, MAX_PROJECT_BYTES, from_json, to_json};
+pub use file::{EXTENSION, FORMAT, FORMAT_VERSION, MAX_PROJECT_BYTES, from_json, to_json};
 pub use validate::{Invalid, limits};
 
 /// Identifies a track, clip, device or media entry within its project.

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use onda_dsp::resample;
 use onda_media::{AudioData, FileFormat, SampleFormat, midi, read_file, write_atomic};
 use onda_project::{
-    AudioClip, Clip, Content, Id, MAX_PROJECT_BYTES, MidiClip, Note, PALETTE, Project, Track,
-    TrackKind, from_json, to_json,
+    AudioClip, Clip, Content, EXTENSION, Id, MAX_PROJECT_BYTES, MidiClip, Note, PALETTE, Project,
+    Track, TrackKind, from_json, to_json,
 };
 use onda_time::{PPQ, Tick, clamp_milli_bpm};
 use serde_json::{Value, json};
@@ -85,11 +85,12 @@ fn write_media(
 }
 
 pub(crate) fn save(session: &mut Session, path: &Path) -> Result<PathBuf, CommandError> {
-    let path = if path.extension().is_some_and(|e| e == "onda") {
+    let path = if path.extension().is_some_and(|e| e == EXTENSION) {
         path.to_path_buf()
     } else {
         let mut name = path.as_os_str().to_os_string();
-        name.push(".onda");
+        name.push(".");
+        name.push(EXTENSION);
         name.into()
     };
     let mut project = session.project.clone();

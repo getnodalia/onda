@@ -27,7 +27,7 @@ use onda_ui::{App, Lang, Options, Tab};
 const HELP: &str = "\
 Onda, Nodalia's audio workstation
 
-  onda [project.onda] [options]
+  onda [project.ond] [options]
 
   --demo               open the demo project
   --mixer              start on the mixer
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn hostile_arguments_are_errors() {
-        assert_eq!(args("--demo --dark song.onda"), Ok(true));
+        assert_eq!(args("--demo --dark song.ond"), Ok(true));
         for bad in [
             "--size",
             "--size 1x",

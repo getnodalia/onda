@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 const HELP: &str = "\
 onda-cli: Onda without a window
 
-  onda-cli demo <project.onda>                 write the demo project
-  onda-cli new <project.onda> [sample-rate]    write an empty project
-  onda-cli run <project.onda> <command> [json] [<command> [json]]...
+  onda-cli demo <project.ond>                 write the demo project
+  onda-cli new <project.ond> [sample-rate]    write an empty project
+  onda-cli run <project.ond> <command> [json] [<command> [json]]...
                                                run commands and save the project
-  onda-cli render <project.onda> <mix.wav|aiff|flac> [16|24|32|32f]
-  onda-cli info <project.onda | audio file>
-  onda-cli loudness <project.onda | audio file>
+  onda-cli render <project.ond> <mix.wav|aiff|flac> [16|24|32|32f]
+  onda-cli info <project.ond | audio file>
+  onda-cli loudness <project.ond | audio file>
   onda-cli convert <in> <out.wav|aiff|flac> [16|24|32|32f] [sample-rate]
   onda-cli commands                            list every command
 ";
@@ -68,7 +68,9 @@ fn open(path: &str) -> Result<Session, String> {
 }
 
 fn is_project(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|e| e == "onda")
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e == onda_project::EXTENSION)
 }
 
 fn refuse_overwrite(path: &str) -> Result<(), String> {

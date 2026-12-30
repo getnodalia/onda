@@ -24,7 +24,7 @@ features are never described as existing.
 | `crates/time` | Ticks, tempo and signature maps, sample positions. Integers only |
 | `crates/dsp` | Onda's processors: filters, dynamics, delay, reverb, resampling, FFT, loudness |
 | `crates/media` | Own WAV/RF64, AIFF, FLAC and MIDI readers and writers |
-| `crates/project` | The project model, its validation and the `.onda` file |
+| `crates/project` | The project model, its validation and the `.ond` file |
 | `crates/engine` | The mixing graph: tracks, buses, sends, instruments, latency compensation, offline and live rendering |
 | `crates/session` | Commands, undo, save, autosave and import. The app and the CLI edit only through it |
 | `crates/io` | The sound card, through `cpal`. The only crate that knows a device exists |
@@ -39,7 +39,7 @@ depend on which; a new crate needs a row in `xtask/src/main.rs`.
 ```bash
 cargo xtask ci                                  # the gate: fmt, layers, assets, clippy, test, wasm
 cargo run -p onda -- --demo                     # the app with the demo project
-cargo run -p onda-cli -- demo /tmp/demo.onda    # headless
+cargo run -p onda-cli -- demo /tmp/demo.ond    # headless
 ```
 
 The `wasm` step needs `rustup target add wasm32-unknown-unknown`. Linux needs
