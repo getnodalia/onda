@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Onda's signal processing, written for Onda: filters, dynamics, delay, reverb, metering,
-//! loudness, resampling and an FFT.
+//! Onda's signal processing, written for Onda: filters, dynamics, delay, reverb, modulation,
+//! metering, loudness, resampling, time stretching and an FFT.
 //!
 //! Every processor allocates when it is made and never again, so it can run on the audio thread.
 #![forbid(unsafe_code)]
@@ -10,8 +10,10 @@ mod dynamics;
 mod effect;
 mod fft;
 mod loudness;
+mod modulation;
 mod resample;
 mod space;
+mod stretch;
 
 pub use biquad::{Biquad, BiquadKind, Coefficients};
 pub use dynamics::{Compressor, Gate, Limiter};
@@ -20,6 +22,7 @@ pub use fft::{Complex, fft, magnitude_spectrum};
 pub use loudness::{LoudnessMeter, LoudnessReport, true_peak};
 pub use resample::resample;
 pub use space::{Delay, Reverb};
+pub use stretch::{MAX_SEMITONES, MAX_STRETCH, MIN_STRETCH, pitch_shift, stretch};
 
 /// Decibels to a linear gain. Anything at or below [`SILENCE_DB`] is silence.
 pub fn db_to_gain(db: f32) -> f32 {

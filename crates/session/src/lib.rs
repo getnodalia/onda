@@ -9,6 +9,7 @@ mod commands;
 mod demo;
 mod files;
 mod params;
+mod process;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -195,7 +196,7 @@ impl Session {
         let Some(step) = self.undo.pop() else {
             return err("nothing to undo");
         };
-        let current = core::mem::replace(&mut self.project, step.project);
+        let current = self.restore(step.project);
         self.redo.push(Step {
             label: step.label,
             project: current,
@@ -208,13 +209,20 @@ impl Session {
         let Some(step) = self.redo.pop() else {
             return err("nothing to redo");
         };
-        let current = core::mem::replace(&mut self.project, step.project);
+        let current = self.restore(step.project);
         self.undo.push(Step {
             label: step.label,
             project: current,
         });
         self.revision += 1;
         Ok(step.label)
+    }
+
+    /// Swap in an earlier or later state, returning the current one. Ids are never reused, so
+    /// audio kept for an undone item can not be mistaken for new audio.
+    fn restore(&mut self, mut project: Project) -> Project {
+        project.next_id = project.next_id.max(self.project.next_id);
+        core::mem::replace(&mut self.project, project)
     }
 
     /// Add audio already at the project's rate, returning its media id. It is part of the next

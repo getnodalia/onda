@@ -107,6 +107,11 @@ pub(crate) fn kind_name(lang: Lang, kind: &str) -> &'static str {
         Some(EffectKind::Delay) => lang.tr("Delay"),
         Some(EffectKind::Reverb) => lang.tr("Reverb"),
         Some(EffectKind::Saturator) => lang.tr("Saturator"),
+        Some(EffectKind::Chorus) => lang.tr("Chorus"),
+        Some(EffectKind::Phaser) => lang.tr("Phaser"),
+        Some(EffectKind::AutoFilter) => lang.tr("Auto filter"),
+        Some(EffectKind::Tremolo) => lang.tr("Tremolo"),
+        Some(EffectKind::Bitcrusher) => lang.tr("Bit crusher"),
         None => lang.tr("Unknown"),
     }
 }

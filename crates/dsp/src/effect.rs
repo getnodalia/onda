@@ -2,6 +2,7 @@
 //! The built-in effects behind one interface: a list of parameters and a stereo process.
 //! The interface, the command line and automation all read the same parameter table.
 
+use crate::modulation::{AutoFilter, Bitcrusher, Chorus, Phaser, Tremolo};
 use crate::{
     Biquad, BiquadKind, Coefficients, Compressor, Delay, Gate, Limiter, Reverb, db_to_gain, finite,
 };
@@ -137,10 +138,15 @@ pub enum EffectKind {
     Delay,
     Reverb,
     Saturator,
+    Chorus,
+    Phaser,
+    AutoFilter,
+    Tremolo,
+    Bitcrusher,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 13] = [
         Self::Utility,
         Self::Eq,
         Self::Compressor,
@@ -149,6 +155,11 @@ impl EffectKind {
         Self::Delay,
         Self::Reverb,
         Self::Saturator,
+        Self::Chorus,
+        Self::Phaser,
+        Self::AutoFilter,
+        Self::Tremolo,
+        Self::Bitcrusher,
     ];
 
     pub fn id(self) -> &'static str {
@@ -161,6 +172,11 @@ impl EffectKind {
             Self::Delay => "delay",
             Self::Reverb => "reverb",
             Self::Saturator => "saturator",
+            Self::Chorus => "chorus",
+            Self::Phaser => "phaser",
+            Self::AutoFilter => "auto_filter",
+            Self::Tremolo => "tremolo",
+            Self::Bitcrusher => "bitcrusher",
         }
     }
 
@@ -174,6 +190,11 @@ impl EffectKind {
             Self::Delay => "Delay",
             Self::Reverb => "Reverb",
             Self::Saturator => "Saturator",
+            Self::Chorus => "Chorus",
+            Self::Phaser => "Phaser",
+            Self::AutoFilter => "Auto filter",
+            Self::Tremolo => "Tremolo",
+            Self::Bitcrusher => "Bit crusher",
         }
     }
 
@@ -276,6 +297,58 @@ impl EffectKind {
                     ]
                 }
             }
+            Self::Chorus => {
+                const {
+                    &[
+                        ParamInfo::log("rate_hz", "Rate", "Hz", (0.05, 8.0), 0.8),
+                        ParamInfo::linear("depth_ms", "Depth", "ms", (0.0, 15.0), 4.0),
+                        ParamInfo::linear("delay_ms", "Delay", "ms", (1.0, 30.0), 12.0),
+                        ParamInfo::linear("mix", "Mix", "%", (0.0, 100.0), 50.0),
+                        ParamInfo::linear("spread", "Stereo spread", "%", (0.0, 100.0), 60.0),
+                    ]
+                }
+            }
+            Self::Phaser => {
+                const {
+                    &[
+                        ParamInfo::log("rate_hz", "Rate", "Hz", (0.05, 8.0), 0.4),
+                        ParamInfo::linear("depth", "Depth", "%", (0.0, 100.0), 70.0),
+                        ParamInfo::log("center_hz", "Center", "Hz", (100.0, 4_000.0), 700.0),
+                        ParamInfo::linear("feedback", "Feedback", "%", (0.0, 90.0), 40.0),
+                        ParamInfo::linear("mix", "Mix", "%", (0.0, 100.0), 50.0),
+                    ]
+                }
+            }
+            Self::AutoFilter => {
+                const {
+                    &[
+                        ParamInfo::log("rate_hz", "Rate", "Hz", (0.05, 20.0), 0.5),
+                        ParamInfo::linear("depth_oct", "Depth", "oct", (0.0, 5.0), 2.0),
+                        ParamInfo::log("cutoff_hz", "Cutoff", "Hz", (60.0, 8_000.0), 800.0),
+                        ParamInfo::linear("resonance", "Resonance", "%", (0.0, 95.0), 40.0),
+                        ParamInfo::linear("mix", "Mix", "%", (0.0, 100.0), 100.0),
+                    ]
+                }
+            }
+            Self::Tremolo => {
+                const {
+                    &[
+                        ParamInfo::log("rate_hz", "Rate", "Hz", (0.1, 20.0), 5.0),
+                        ParamInfo::linear("depth", "Depth", "%", (0.0, 100.0), 60.0),
+                        ParamInfo::linear("shape", "Shape", "%", (0.0, 100.0), 0.0),
+                        ParamInfo::toggle("auto_pan", "Auto pan", false),
+                    ]
+                }
+            }
+            Self::Bitcrusher => {
+                const {
+                    &[
+                        ParamInfo::linear("bits", "Bits", "", (1.0, 16.0), 8.0),
+                        ParamInfo::linear("downsample", "Downsample", "×", (1.0, 64.0), 6.0),
+                        ParamInfo::linear("mix", "Mix", "%", (0.0, 100.0), 100.0),
+                    ]
+                }
+            }
         }
     }
 
@@ -299,6 +372,11 @@ pub fn create(kind: EffectKind, sample_rate: f32) -> Box<dyn Effect> {
         EffectKind::Delay => Box::new(Delay::new(sample_rate)),
         EffectKind::Reverb => Box::new(Reverb::new(sample_rate)),
         EffectKind::Saturator => Box::new(Saturator::default()),
+        EffectKind::Chorus => Box::new(Chorus::new(sample_rate)),
+        EffectKind::Phaser => Box::new(Phaser::new(sample_rate)),
+        EffectKind::AutoFilter => Box::new(AutoFilter::new(sample_rate)),
+        EffectKind::Tremolo => Box::new(Tremolo::new(sample_rate)),
+        EffectKind::Bitcrusher => Box::new(Bitcrusher::default()),
     };
     for (i, p) in kind.params().iter().enumerate() {
         effect.set(i, p.default);

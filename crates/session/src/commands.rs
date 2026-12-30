@@ -39,16 +39,18 @@ commands! {
     "file.demo", "Open the demo project", "";
     "file.open", "Open project", "path, recover?, untitled? (recovered work with no file yet)";
     "file.save", "Save project", "path?";
+    "file.stems", "Export stems", "path (folder), format? (wav flac aiff)";
     "file.export", "Export mix", "path (.wav .aiff .flac), bits? (16 24 32 32f), start?, end?";
     "media.import", "Import audio", "path, track?, at?";
     "midi.import", "Import MIDI file", "path, at?";
     "midi.export", "Export MIDI file", "path";
     "edit.undo", "Undo", "";
     "edit.redo", "Redo", "";
-    "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums)";
+    "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm)";
     "track.remove", "Delete track", "track";
-    "track.set", "Change track", "track, name?, volume_db?, pan?, mute?, solo?, arm?, output? (\"master\" or a bus id)";
+    "track.set", "Change track", "track, name?, color? ([r,g,b]), volume_db?, pan?, mute?, solo?, arm?, output? (\"master\" or a bus id)";
     "track.move", "Move track", "track, index";
+    "track.duplicate", "Duplicate track", "track";
     "send.set", "Set send", "track, bus, level_db?, pre_fader?, remove?";
     "instrument.set", "Change instrument", "track, kind?, param?, value?, media?";
     "device.add", "Add effect", "track, kind, index?";
@@ -61,11 +63,16 @@ commands! {
     "clip.split", "Split clip", "clip, at";
     "clip.duplicate", "Duplicate clip", "clip, at?";
     "clip.delete", "Delete clip", "clip";
-    "clip.set", "Change clip", "clip, name?, gain_db?, fade_in_s?, fade_out_s?, reverse?";
+    "clip.set", "Change clip", "clip, name?, muted?, gain_db?, fade_in_s?, fade_out_s?, reverse?";
+    "clip.insert", "Paste clip", "track, at, clip (a clip object)";
+    "clip.normalize", "Normalize clip", "clip";
+    "clip.stretch", "Time stretch clip", "clip, ratio (0.25..4)";
+    "clip.pitch", "Transpose audio clip", "clip, semitones (-24..24)";
     "note.add", "Add note", "clip, at, length, pitch, velocity?";
     "note.remove", "Delete note", "clip, at, pitch";
     "note.set", "Change note", "clip, at, pitch, new_at?, new_pitch?, length?, velocity?";
     "midi.quantize", "Quantize notes", "clip, grid, strength? (0..1)";
+    "midi.transpose", "Transpose notes", "clip, semitones";
     "automation.set", "Set automation point", "track, target (volume pan send:ID param:DEVICE:NAME), at, value, hold?";
     "automation.remove", "Remove automation", "track, target, at?";
     "tempo.set", "Set tempo", "bpm, at?";
@@ -127,6 +134,10 @@ pub(crate) fn execute(
             Ok(json!({ "path": written }))
         }
         "file.export" => export(session, &p),
+        "file.stems" => crate::process::stems(session, &p),
+        "clip.normalize" => crate::process::normalize(session, &p),
+        "clip.stretch" => crate::process::time_stretch(session, &p),
+        "clip.pitch" => crate::process::transpose(session, &p),
         "media.import" => {
             let path = Path::new(p.str("path")?);
             crate::files::import(session, path, p.opt_id("track")?, p.opt_time("at")?)
@@ -387,6 +398,38 @@ fn trim(
     place_clip(project, track, clip)
 }
 
+/// A copy of a track beside the original, with new ids for everything inside it.
+fn duplicate_track(project: &mut Project, id: Id) -> Result<Value, CommandError> {
+    let Some(from) = project.tracks.iter().position(|t| t.id == id) else {
+        return err(format!("there is no track {id}"));
+    };
+    let Some(mut copy) = project.tracks.get(from).cloned() else {
+        return err(format!("there is no track {id}"));
+    };
+    copy.id = project.allocate_id();
+    copy.name = format!("{} 2", copy.name).chars().take(64).collect();
+    copy.arm = false;
+    for clip in &mut copy.clips {
+        clip.id = project.allocate_id();
+    }
+    let mut devices = std::collections::HashMap::new();
+    for device in &mut copy.inserts {
+        let new = project.allocate_id();
+        devices.insert(device.id, new);
+        device.id = new;
+    }
+    for lane in &mut copy.lanes {
+        if let Target::Param { device, .. } = &mut lane.target
+            && let Some(new) = devices.get(device)
+        {
+            *device = *new;
+        }
+    }
+    let new = copy.id;
+    project.tracks.insert(from + 1, copy);
+    Ok(json!({ "track": new }))
+}
+
 fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandError> {
     match id {
         "track.add" => {
@@ -440,9 +483,19 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
                 Some(Value::String(s)) if s == "master" => Some(Output::Master),
                 Some(_) => Some(Output::Bus(p.id("output")?)),
             };
+            let color = match p.0.get("color") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    serde_json::from_value::<[u8; 3]>(v.clone())
+                        .or_else(|_| err("color is three numbers from 0 to 255"))?,
+                ),
+            };
             let track = track_of(project, p)?;
             if let Some(name) = p.opt_str("name")? {
                 track.name = name.into();
+            }
+            if let Some(color) = color {
+                track.color = color;
             }
             if let Some(db) = p.opt_number("volume_db")? {
                 track.volume_db =
@@ -478,6 +531,7 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             project.tracks.insert(to, track);
             Ok(json!({}))
         }
+        "track.duplicate" => duplicate_track(project, p.id("track")?),
         "send.set" => {
             let bus = p.id("bus")?;
             let track = track_of(project, p)?;
@@ -619,6 +673,7 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
                         length,
                         notes: Vec::new(),
                     }),
+                    muted: false,
                 },
             )?;
             Ok(json!({ "clip": new }))
@@ -659,6 +714,20 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             place_clip(project, track, copy)?;
             Ok(json!({ "clip": new }))
         }
+        "clip.insert" => {
+            let at = p.time("at")?;
+            let Some(value) = p.0.get("clip") else {
+                return err("\"clip\" must be a clip object");
+            };
+            let mut clip: Clip = serde_json::from_value(value.clone())
+                .or_else(|e| err(format!("that is not a clip: {e}")))?;
+            let track = track_of(project, p)?.id;
+            clip.id = project.allocate_id();
+            clip.start = at;
+            let new = clip.id;
+            place_clip(project, track, clip)?;
+            Ok(json!({ "clip": new }))
+        }
         "clip.delete" => {
             take_clip(project, p.id("clip")?)?;
             Ok(json!({}))
@@ -672,6 +741,9 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             let clip = clip_of(project, p)?;
             if let Some(name) = p.opt_str("name")? {
                 clip.name = name.into();
+            }
+            if let Some(muted) = p.opt_bool("muted")? {
+                clip.muted = muted;
             }
             match &mut clip.content {
                 Content::Audio(a) => {
@@ -774,6 +846,21 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
                 note.start = (moved.round() as u64).min(length.saturating_sub(1));
             }
             clip.notes.sort_by_key(|n| n.start);
+            Ok(json!({}))
+        }
+        "midi.transpose" => {
+            let semitones = p.number("semitones")?.round();
+            if !(-127.0..=127.0).contains(&semitones) {
+                return err("the change is between -127 and 127 semitones");
+            }
+            let semitones = semitones as i32;
+            let clip = midi_of(project, p)?;
+            for note in &mut clip.notes {
+                note.pitch = (i32::from(note.pitch) + semitones).clamp(0, 127) as u8;
+            }
+            // Notes pushed against an end of the keyboard may now coincide.
+            let mut seen = std::collections::HashSet::new();
+            clip.notes.retain(|n| seen.insert((n.start, n.pitch)));
             Ok(json!({}))
         }
         "automation.set" => {

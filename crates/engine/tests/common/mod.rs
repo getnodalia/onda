@@ -65,6 +65,7 @@ impl Builder {
                 fade_out: 0,
                 reverse: false,
             }),
+            muted: false,
         });
         track
     }
@@ -87,6 +88,7 @@ impl Builder {
                     })
                     .collect(),
             }),
+            muted: false,
         });
     }
 
