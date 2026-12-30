@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/getnodalia/onda"
+publish = false
+
+[workspace.dependencies]
+onda-time = { path = "crates/time" }
+onda-dsp = { path = "crates/dsp" }
+onda-media = { path = "crates/media" }
+onda-project = { path = "crates/project" }
+onda-engine = { path = "crates/engine" }
+onda-session = { path = "crates/session" }
+onda-io = { path = "crates/io" }
+onda-ui = { path = "crates/ui" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Nodui, Nodalia's interface framework: the engine, winit and Nodui's own core from one commit.
+nodui-kit-core = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+nodui-kit-egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+eframe = "0.37"
+egui = "0.37"
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "011120c7b1f10d776bd5383918013b0120861979", features = ["egui", "creator"] }
+cpal = "0.18"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "allow"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# One engine for the whole tree: every egui crate and winit from the same Nodui commit as the kit.
+[patch.crates-io]
+ecolor = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+emath = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+epaint = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+epaint_default_fonts = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+egui-winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+egui-wgpu = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+egui_glow = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+eframe = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
+winit = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }

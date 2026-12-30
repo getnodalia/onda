@@ -1,0 +1,20 @@
+[package]
+name = "onda-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+onda-time.workspace = true
+onda-dsp.workspace = true
+onda-media.workspace = true
+onda-project.workspace = true
+onda-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
