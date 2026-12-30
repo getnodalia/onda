@@ -2,15 +2,15 @@
 //! The window: it owns the session and the audio devices, turns widgets' actions into commands
 //! and keeps the engine in step with the project.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Context, Key, Modifiers, ViewportCommand};
-use nodalia_theme::Mode;
 use nodalia_theme::for_egui::{self, Appearance};
+use nodalia_theme::{Accent, Mode};
 use nodui_kit_egui::Host;
 use onda_engine::{Controller, live};
 use onda_io::{Output, Recorder};
@@ -26,7 +26,7 @@ use crate::i18n::Lang;
 use crate::mixer::Mixer;
 use crate::prefs::{Prefs, Theme, state_dir};
 use crate::roll::{ROW, Roll};
-use crate::shared::{Action, Model, Peaks, Shared, beats};
+use crate::shared::{Action, Level, Model, Peaks, Shared, Snap, Tool, beats};
 use crate::theme::Colors;
 
 const AUTOSAVE: Duration = Duration::from_secs(60);
@@ -38,6 +38,21 @@ pub enum Tab {
     Mixer,
 }
 
+/// What the editor under the timeline shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Dock {
+    #[default]
+    Notes,
+    Devices,
+}
+
+/// A copied clip: the track it came from, how long after the first one it started and the clip.
+struct Copied {
+    track: Id,
+    offset: Tick,
+    clip: Value,
+}
+
 /// How the window starts.
 #[derive(Debug, Default)]
 pub struct Options {
@@ -46,6 +61,8 @@ pub struct Options {
     pub tab: Tab,
     /// Open the piano roll on the first clip with notes.
     pub roll: bool,
+    /// Show the first clip's track in the device rack.
+    pub devices: bool,
     /// Overrides the preference for this run.
     pub dark: Option<bool>,
     pub lang: Option<Lang>,
@@ -110,7 +127,15 @@ pub struct App {
     last_autosave: Instant,
     /// The playhead while there is no audio device, in samples.
     parked: u64,
-    meters: Vec<(Id, f32, f32)>,
+    meters: Vec<Level>,
+    pub(crate) dock: Dock,
+    pub(crate) editor_open: bool,
+    pub(crate) browser_open: bool,
+    pub(crate) inspector_open: bool,
+    /// What is typed in the browser's search box.
+    pub(crate) search: String,
+    clipboard: Vec<Copied>,
+    pub(crate) metronome: bool,
     pub(crate) prefs: Prefs,
     lang_override: Option<Lang>,
     dark_override: Option<bool>,
@@ -140,6 +165,10 @@ fn model(project: Project, lang: Lang) -> Model {
         lang,
         track: None,
         clip: None,
+        selected: Vec::new(),
+        tool: Tool::Pointer,
+        snap: Snap::Auto,
+        automation: HashSet::new(),
         roll: None,
         note: None,
         zoom: 28.0,
@@ -174,6 +203,13 @@ impl App {
             last_autosave: Instant::now(),
             parked: 0,
             meters: Vec::new(),
+            dock: Dock::Notes,
+            editor_open: false,
+            browser_open: true,
+            inspector_open: true,
+            search: String::new(),
+            clipboard: Vec::new(),
+            metronome: false,
             prefs,
             lang_override: options.lang,
             dark_override: options.dark,
@@ -203,7 +239,7 @@ impl App {
             };
         }
         app.sync();
-        if options.roll {
+        if options.roll || options.devices {
             let first = app
                 .session
                 .project()
@@ -215,6 +251,9 @@ impl App {
             if let Some((track, clip)) = first {
                 app.select(Some(track), Some(clip));
                 app.open_roll(clip);
+                if options.devices {
+                    app.dock = Dock::Devices;
+                }
             }
         }
         app
@@ -293,8 +332,11 @@ impl App {
             {
                 m.track = None;
             }
+            m.selected.retain(|&id| project.clip(id).is_some());
+            m.automation
+                .retain(|&id| id == project.master.id || project.track(id).is_some());
             if m.clip.is_some_and(|id| project.clip(id).is_none()) {
-                m.clip = None;
+                m.clip = m.selected.first().copied();
             }
             if m.roll.is_some_and(|id| project.clip(id).is_none()) {
                 m.roll = None;
@@ -347,6 +389,7 @@ impl App {
                     controller.load(engine);
                 }
                 controller.set_loop(self.loop_samples());
+                controller.set_metronome(self.metronome);
                 controller.seek(self.parked);
                 self.audio = Some(Audio {
                     controller,
@@ -357,8 +400,9 @@ impl App {
                 true
             }
             Err(e) => {
-                self.audio_error = Some(e.0.clone());
-                self.fail(e.0);
+                let message = format!("{}: {}", self.lang().tr("Could not start audio"), e.0);
+                self.audio_error = Some(e.0);
+                self.fail(message);
                 false
             }
         }
@@ -491,6 +535,7 @@ impl App {
         let mut m = self.shared.model.borrow_mut();
         m.track = track;
         m.clip = clip;
+        m.selected = clip.into_iter().collect();
         drop(m);
         self.shared.changed();
     }
@@ -513,6 +558,8 @@ impl App {
         } else {
             f32::from(low) * 0.5 + f32::from(high) * 0.5
         };
+        self.dock = Dock::Notes;
+        self.editor_open = true;
         m.roll = Some(clip);
         m.note = None;
         m.roll_x = 0.0;
@@ -548,6 +595,12 @@ impl App {
                 Action::BeginGesture => self.session.begin_gesture(),
                 Action::EndGesture => self.session.end_gesture(),
                 Action::Select { track, clip } => self.select(track, clip),
+                Action::SelectClips { clips, primary } => self.select_clips(clips, primary),
+                Action::OpenDevices(track) => {
+                    self.select(Some(track), None);
+                    self.dock = Dock::Devices;
+                    self.editor_open = true;
+                }
                 Action::Seek(tick) => self.seek(tick),
                 Action::OpenRoll(clip) => self.open_roll(clip),
                 Action::Audition {
@@ -611,6 +664,8 @@ impl App {
             let mut m = self.shared.model.borrow_mut();
             m.track = None;
             m.clip = None;
+            m.selected.clear();
+            m.automation.clear();
             m.roll = None;
             m.scroll_x = 0.0;
             m.scroll_y = 0.0;
@@ -665,6 +720,8 @@ impl App {
             let mut m = self.shared.model.borrow_mut();
             m.track = None;
             m.clip = None;
+            m.selected.clear();
+            m.automation.clear();
             m.roll = None;
             m.scroll_x = 0.0;
             m.scroll_y = 0.0;
@@ -706,9 +763,9 @@ impl App {
     pub(crate) fn run_cmd(&mut self, ctx: &Context, cmd: Cmd) {
         let lang = self.lang();
         let playhead = beats(self.position_tick());
-        let (track, clip, note, roll) = {
+        let (track, clip, note, roll, selected) = {
             let m = self.shared.model.borrow();
-            (m.track, m.clip, m.note, m.roll)
+            (m.track, m.clip, m.note, m.roll, m.selected.clone())
         };
         match cmd {
             Cmd::New => self.guarded(ctx, Pending::New),
@@ -842,15 +899,94 @@ impl App {
             Cmd::AddAudio => self.add_track("audio"),
             Cmd::AddInstrument => self.add_track("instrument"),
             Cmd::AddBus => self.add_track("bus"),
-            Cmd::Split => {
-                if let Some(clip) = clip {
-                    self.execute("clip.split", &json!({ "clip": clip, "at": playhead }));
+            Cmd::ExportStems => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Export stems"))
+                    .pick_folder()
+                    && self
+                        .execute("file.stems", &json!({ "path": path.to_string_lossy() }))
+                        .is_some()
+                {
+                    self.info(lang.tr("Exported."));
                 }
             }
-            Cmd::Duplicate => {
-                if let Some(clip) = clip {
-                    self.execute("clip.duplicate", &json!({ "clip": clip }));
+            Cmd::Copy => {
+                self.copy(ctx, &selected);
+            }
+            Cmd::Cut => {
+                if self.copy(ctx, &selected) {
+                    self.delete_clips(&selected);
                 }
+            }
+            Cmd::Paste => self.paste(),
+            Cmd::SelectAll => {
+                let all: Vec<Id> = self
+                    .session
+                    .project()
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter().map(|c| c.id))
+                    .collect();
+                let primary = all.first().copied();
+                self.select_clips(all, primary);
+            }
+            Cmd::Split => {
+                self.session.begin_gesture();
+                for &id in &selected {
+                    let inside = self.session.project().clip(id).is_some_and(|c| {
+                        let start = beats(c.start);
+                        let end = beats(self.session.project().clip_end_tick(c));
+                        playhead > start && playhead < end
+                    });
+                    if inside {
+                        self.execute("clip.split", &json!({ "clip": id, "at": playhead }));
+                    }
+                }
+                self.session.end_gesture();
+            }
+            Cmd::Duplicate => self.duplicate(&selected),
+            Cmd::MuteClip => {
+                let muted = clip
+                    .and_then(|id| self.session.project().clip(id))
+                    .is_some_and(|c| c.muted);
+                self.session.begin_gesture();
+                for &id in &selected {
+                    self.execute("clip.set", &json!({ "clip": id, "muted": !muted }));
+                }
+                self.session.end_gesture();
+            }
+            Cmd::Normalize => {
+                if let Some(clip) = clip {
+                    self.execute("clip.normalize", &json!({ "clip": clip }));
+                }
+            }
+            Cmd::DuplicateTrack => {
+                if let Some(track) = track
+                    && track != self.session.project().master.id
+                    && let Some(out) = self.execute("track.duplicate", &json!({ "track": track }))
+                {
+                    self.sync();
+                    self.select(out.get("track").and_then(Value::as_u64), None);
+                }
+            }
+            Cmd::AddMarker => {
+                let number = self.session.project().markers.len() + 1;
+                let name = format!("{} {number}", lang.tr("Marker"));
+                self.execute("marker.add", &json!({ "at": playhead, "name": name }));
+            }
+            Cmd::Metronome => {
+                self.metronome = !self.metronome;
+                if let Some(audio) = &self.audio {
+                    audio.controller.set_metronome(self.metronome);
+                }
+                self.shared.changed();
+            }
+            Cmd::Browser => self.browser_open = !self.browser_open,
+            Cmd::Editor => self.editor_open = !self.editor_open,
+            Cmd::Inspector => self.inspector_open = !self.inspector_open,
+            Cmd::Tool(tool) => {
+                self.shared.model.borrow_mut().tool = tool;
+                self.shared.changed();
             }
             Cmd::Delete => {
                 if let (Some(roll), Some((at, pitch))) = (roll, note) {
@@ -859,8 +995,8 @@ impl App {
                         &json!({ "clip": roll, "at": beats(at), "pitch": pitch }),
                     );
                     self.shared.model.borrow_mut().note = None;
-                } else if let Some(clip) = clip {
-                    self.execute("clip.delete", &json!({ "clip": clip }));
+                } else if !selected.is_empty() {
+                    self.delete_clips(&selected);
                 } else if let Some(track) = track
                     && track != self.session.project().master.id
                 {
@@ -883,6 +1019,122 @@ impl App {
             Cmd::ZoomOut => self.zoom(0.8),
         }
         self.sync();
+    }
+
+    pub(crate) fn select_clips(&mut self, clips: Vec<Id>, primary: Option<Id>) {
+        let primary = primary.or_else(|| clips.first().copied());
+        let owner = primary.and_then(|c| self.session.project().clip_owner(c));
+        let mut m = self.shared.model.borrow_mut();
+        if let Some(owner) = owner {
+            m.track = Some(owner);
+        }
+        m.clip = primary;
+        m.selected = clips;
+        drop(m);
+        self.shared.changed();
+    }
+
+    /// The selected clips, with their track and start.
+    fn found(&self, ids: &[Id]) -> Vec<(Id, Id, Tick)> {
+        let project = self.session.project();
+        ids.iter()
+            .filter_map(|&id| Some((id, project.clip_owner(id)?, project.clip(id)?.start)))
+            .collect()
+    }
+
+    fn copy(&mut self, ctx: &Context, ids: &[Id]) -> bool {
+        let found = self.found(ids);
+        let Some(first) = found.iter().map(|f| f.2).min() else {
+            return false;
+        };
+        let project = self.session.project();
+        self.clipboard = found
+            .iter()
+            .filter_map(|&(id, track, start)| {
+                let clip = serde_json::to_value(project.clip(id)?).ok()?;
+                Some(Copied {
+                    track,
+                    offset: start - first,
+                    clip,
+                })
+            })
+            .collect();
+        // The system clipboard, so that the desktop offers Paste.
+        let text: Vec<&Value> = self.clipboard.iter().map(|c| &c.clip).collect();
+        ctx.copy_text(json!(text).to_string());
+        true
+    }
+
+    /// Paste at the playhead: on the selected track when every clip came from one track like it,
+    /// on their own tracks otherwise.
+    fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let project = self.session.project();
+        let selected = self.shared.model.borrow().track;
+        let single = self
+            .clipboard
+            .iter()
+            .all(|c| c.track == self.clipboard.first().map_or(0, |f| f.track));
+        let kind = |id: Id| project.track(id).map(|t| t.kind);
+        let playhead = self.position_tick();
+        let items: Vec<(Id, f64, Value)> = self
+            .clipboard
+            .iter()
+            .filter_map(|c| {
+                let to = selected
+                    .filter(|&t| single && kind(t).is_some() && kind(t) == kind(c.track))
+                    .unwrap_or(c.track);
+                kind(to)?;
+                Some((to, beats(playhead.saturating_add(c.offset)), c.clip.clone()))
+            })
+            .collect();
+        let mut new = Vec::new();
+        self.session.begin_gesture();
+        for (track, at, clip) in items {
+            let params = json!({ "track": track, "at": at, "clip": clip });
+            if let Some(out) = self.execute("clip.insert", &params) {
+                new.extend(out.get("clip").and_then(Value::as_u64));
+            }
+        }
+        self.session.end_gesture();
+        self.sync();
+        self.select_clips(new, None);
+    }
+
+    fn delete_clips(&mut self, ids: &[Id]) {
+        self.session.begin_gesture();
+        for &id in ids {
+            self.execute("clip.delete", &json!({ "clip": id }));
+        }
+        self.session.end_gesture();
+    }
+
+    /// Repeat the selection right after itself.
+    fn duplicate(&mut self, ids: &[Id]) {
+        let project = self.session.project();
+        let found = self.found(ids);
+        let first = found.iter().map(|f| f.2).min();
+        let last = found
+            .iter()
+            .filter_map(|f| Some(project.clip_end_tick(project.clip(f.0)?)))
+            .max();
+        let (Some(first), Some(last)) = (first, last) else {
+            return;
+        };
+        let shift = last.saturating_sub(first);
+        let mut new = Vec::new();
+        self.session.begin_gesture();
+        for (id, _, start) in found {
+            let at = beats(start.saturating_add(shift));
+            if let Some(out) = self.execute("clip.duplicate", &json!({ "clip": id, "at": at })) {
+                new.extend(out.get("clip").and_then(Value::as_u64));
+            }
+        }
+        self.session.end_gesture();
+        self.sync();
+        self.select_clips(new, None);
     }
 
     fn add_track(&mut self, kind: &str) {
@@ -910,6 +1162,21 @@ impl App {
                 u8::from(s.modifiers.shift) + u8::from(s.modifiers.command)
             }))
         });
+        // The window system turns Ctrl+C, X and V into their own events.
+        let edits: Vec<Cmd> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Copy => Some(Cmd::Copy),
+                    egui::Event::Cut => Some(Cmd::Cut),
+                    egui::Event::Paste(_) => Some(Cmd::Paste),
+                    _ => None,
+                })
+                .collect()
+        });
+        for cmd in edits {
+            self.run_cmd(ctx, cmd);
+        }
         for cmd in list {
             let Some(shortcut) = cmd.shortcut() else {
                 continue;
@@ -940,10 +1207,17 @@ impl App {
                     ctx,
                     &Appearance {
                         mode,
+                        accent: Accent::Onda,
                         ..Appearance::default()
                     },
                 ),
-                None => for_egui::apply_system(ctx, &Appearance::default()),
+                None => for_egui::apply_system(
+                    ctx,
+                    &Appearance {
+                        accent: Accent::Onda,
+                        ..Appearance::default()
+                    },
+                ),
             }
         }
         let mode = if ctx.theme() == egui::Theme::Dark {
@@ -960,7 +1234,7 @@ impl App {
     }
 
     pub(crate) fn palette(&self) -> nodalia_theme::Palette {
-        *self.mode.palette()
+        crate::theme::palette(self.mode)
     }
 
     pub(crate) fn dark_mode(&self) -> Mode {
@@ -989,18 +1263,21 @@ impl App {
         let mut meters = Vec::new();
         let mut moving = false;
         if let Some(audio) = &self.audio {
+            let quiet = |v: f32| if v < 1e-4 { 0.0 } else { v };
             for track in p.tracks.iter().chain(std::iter::once(&p.master)) {
                 let level = audio.controller.level(track.id);
-                let old = self.meters.iter().find(|m| m.0 == track.id);
-                // Peaks fall back over a few frames.
-                let left = level.left.max(old.map_or(0.0, |m| m.1) * 0.85);
-                let right = level.right.max(old.map_or(0.0, |m| m.2) * 0.85);
-                let (left, right) = (
-                    if left < 1e-4 { 0.0 } else { left },
-                    if right < 1e-4 { 0.0 } else { right },
-                );
-                moving |= left > 0.0 || right > 0.0;
-                meters.push((track.id, left, right));
+                let old = self.meters.iter().find(|m| m.track == track.id);
+                // Peaks fall back over a few frames; the highest one stays longer.
+                let left = quiet(level.left.max(old.map_or(0.0, |m| m.left) * 0.85));
+                let right = quiet(level.right.max(old.map_or(0.0, |m| m.right) * 0.85));
+                let hold = quiet(left.max(right).max(old.map_or(0.0, |m| m.hold) * 0.985));
+                moving |= hold > 0.0;
+                meters.push(Level {
+                    track: track.id,
+                    left,
+                    right,
+                    hold,
+                });
             }
         }
         if meters != self.meters {

@@ -32,6 +32,7 @@ Onda, Nodalia's audio workstation
   --demo               open the demo project
   --mixer              start on the mixer
   --roll               open the piano roll
+  --devices            open the device rack
   --light, --dark      override the theme
   --lang en|es         override the language
   --screenshot FILE    save a picture of the window and quit
@@ -58,6 +59,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
             "--demo" => out.options.demo = true,
             "--mixer" => out.options.tab = Tab::Mixer,
             "--roll" => out.options.roll = true,
+            "--devices" => out.options.devices = true,
             "--light" => out.options.dark = Some(false),
             "--dark" => out.options.dark = Some(true),
             "--lang" => {

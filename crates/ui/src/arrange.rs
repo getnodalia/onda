@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The arrangement: ruler, track headers and clips on a timeline, drawn on Nodui.
+//! The arrangement: ruler, track headers and clips on a timeline, drawn on Nodui. The pointer
+//! does what the active [`Tool`] says; [`overlay`] paints the icons Nodui cannot draw.
 
 use std::time::Instant;
 
-use nodui_kit_core::event::{Button, Cursor, Event, Pointer};
+use egui::Painter as EguiPainter;
+use nodalia_theme::for_egui::color as egui_color;
+use nodui_kit_core::event::{Button, Cursor, Event, Modifiers, Pointer};
 use nodui_kit_core::geometry::{Constraints, Point, Rect, Size};
-use nodui_kit_core::scene::Painter;
+use nodui_kit_core::scene::{Color, Painter, Stroke};
 use nodui_kit_core::tree::{EventCx, LayoutCx, Widget};
 use nodui_kit_core::view::View;
 use onda_project::{Clip, Content, Id, Project, Target, Track, TrackKind};
@@ -13,24 +16,32 @@ use onda_time::Tick;
 use serde_json::json;
 
 use crate::draw::{chip, label, line, outline, rect};
-use crate::shared::{Action, Model, Shared, beats, grid, snap};
-use crate::theme::track_color;
+use crate::icons::{self, Ink};
+use crate::mixer::{fader_db, fader_position};
+use crate::shared::{Action, Level, Model, Shared, Tool, beats};
+use crate::theme::{palette_of, track_color};
 
-pub(crate) const HEADER: f32 = 188.0;
-pub(crate) const RULER: f32 = 28.0;
-pub(crate) const LANE: f32 = 70.0;
+pub(crate) const HEADER: f32 = 212.0;
+pub(crate) const RULER: f32 = 34.0;
+pub(crate) const LANE: f32 = 78.0;
 const EDGE: f32 = 7.0;
+/// Height of a clip's title strip.
+const TITLE: f32 = 17.0;
+/// The volume slider of a track header, from and to.
+const VOLUME: (f32, f32) = (20.0, 140.0);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Drag {
     Move {
-        clip: Id,
-        /// Beats from the clip's start to where it was grabbed.
+        /// Every clip being moved, with its track and start in beats.
+        clips: Vec<(Id, Id, f64)>,
+        primary: Id,
+        /// Beats from the primary clip's start to where it was grabbed.
         grab: f64,
-        from_start: f64,
-        from_track: Id,
-        start: f64,
-        track: Id,
+        /// How far the clips have moved.
+        delta: f64,
+        /// The track a single clip is over.
+        over: Option<Id>,
     },
     Trim {
         clip: Id,
@@ -38,10 +49,36 @@ enum Drag {
         from: f64,
         at: f64,
     },
+    Fade {
+        clip: Id,
+        fade_in: bool,
+        /// Beats from the clip's edge.
+        beats: f64,
+    },
     Seek,
     Loop {
         anchor: f64,
         end: f64,
+    },
+    Marquee {
+        from: Point,
+        to: Point,
+        add: bool,
+    },
+    Draw {
+        track: Id,
+        from: f64,
+        to: f64,
+    },
+    Volume {
+        track: Id,
+    },
+    Point {
+        track: Id,
+        /// The point being moved, or a new one.
+        from: Option<f64>,
+        at: f64,
+        db: f32,
     },
 }
 
@@ -75,21 +112,88 @@ fn bar_beats(project: &Project) -> f64 {
     beats(project.tempo.signature.ticks_per_bar())
 }
 
+fn step(m: &Model) -> Option<f64> {
+    m.snap.step(m.zoom, bar_beats(&m.project))
+}
+
+/// The nearest grid line, unless Alt is held or snapping is off.
+fn snapped(m: &Model, beat: f64, modifiers: Modifiers) -> f64 {
+    match step(m) {
+        Some(g) if !modifiers.alt => ((beat / g).round() * g).max(0.0),
+        _ => beat.max(0.0),
+    }
+}
+
+/// The grid line at or before a beat.
+fn floored(m: &Model, beat: f64) -> f64 {
+    step(m).map_or(beat, |g| (beat / g).floor() * g).max(0.0)
+}
+
 /// Where a clip begins and ends, in beats.
 fn span(project: &Project, clip: &Clip) -> (f64, f64) {
     (beats(clip.start), beats(project.clip_end_tick(clip)))
 }
 
+fn to_tick(beat: f64) -> Tick {
+    (beat.max(0.0) * onda_time::PPQ as f64).round() as Tick
+}
+
 fn mute_chip(y: f32) -> Rect {
-    rect(12.0, y + 38.0, 24.0, 20.0)
+    rect(20.0, y + 32.0, 22.0, 19.0)
 }
 
 fn solo_chip(y: f32) -> Rect {
-    rect(40.0, y + 38.0, 24.0, 20.0)
+    rect(46.0, y + 32.0, 22.0, 19.0)
+}
+
+fn auto_chip(y: f32) -> Rect {
+    rect(72.0, y + 32.0, 22.0, 19.0)
 }
 
 fn arm_chip(y: f32) -> Rect {
-    rect(68.0, y + 38.0, 24.0, 20.0)
+    rect(98.0, y + 32.0, 22.0, 19.0)
+}
+
+fn icon_rect(y: f32) -> Rect {
+    rect(20.0, y + 8.0, 18.0, 18.0)
+}
+
+fn volume_rect(y: f32) -> Rect {
+    rect(VOLUME.0 - 6.0, y + 56.0, VOLUME.1 - VOLUME.0 + 12.0, 16.0)
+}
+
+fn volume_at(x: f32) -> f32 {
+    fader_db((x - VOLUME.0) / (VOLUME.1 - VOLUME.0))
+}
+
+/// Y of a dB value on a track's automation lane.
+fn auto_y(y: f32, db: f32) -> f32 {
+    y + LANE - 6.0 - (db + 48.0).clamp(0.0, 60.0) / 60.0 * (LANE - 12.0)
+}
+
+fn auto_db(y: f32, at: f32) -> f32 {
+    (((y + LANE - 6.0 - at) / (LANE - 12.0)) * 60.0 - 48.0).clamp(-48.0, 12.0)
+}
+
+/// Where the fade handles of an audio clip are, in x.
+fn fade_handles(m: &Model, clip: &Clip) -> Option<(f32, f32)> {
+    let Content::Audio(a) = &clip.content else {
+        return None;
+    };
+    let tempo = &m.project.tempo;
+    let rate = m.project.sample_rate;
+    let start = tempo.sample_at(clip.start, rate);
+    let at = |frame: u64| x_of(m, beats(tempo.tick_at(start + frame, rate)));
+    Some((at(a.fade_in), at(a.frames.saturating_sub(a.fade_out))))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Body,
+    Left,
+    Right,
+    FadeIn,
+    FadeOut,
 }
 
 impl Arrange {
@@ -118,124 +222,258 @@ impl Arrange {
         double
     }
 
-    /// The clip under a point of the lanes, and whether an edge (left or right) is there.
-    fn hit(m: &Model, at: Point) -> Option<(Id, Id, Option<bool>)> {
-        let track = m.project.tracks.get(lane_at(m, at.y)?)?;
+    /// The clip under a point of the lanes, and what part of it is there.
+    fn hit(m: &Model, at: Point) -> Option<(Id, Id, Hit)> {
+        let index = lane_at(m, at.y)?;
+        let track = m.project.tracks.get(index)?;
+        let y = lane_y(m, index);
         track.clips.iter().rev().find_map(|clip| {
             let (start, end) = span(&m.project, clip);
             let (x0, x1) = (x_of(m, start), x_of(m, end));
             (at.x >= x0 && at.x <= x1).then(|| {
-                let edge = if at.x - x0 < EDGE {
-                    Some(true)
+                let top = at.y < y + 3.0 + TITLE + 6.0 && at.y > y + 3.0 + TITLE - 4.0;
+                let fade = fade_handles(m, clip)
+                    .filter(|_| top && m.clip == Some(clip.id))
+                    .and_then(|(fi, fo)| {
+                        if (at.x - fi).abs() < EDGE {
+                            Some(Hit::FadeIn)
+                        } else if (at.x - fo).abs() < EDGE {
+                            Some(Hit::FadeOut)
+                        } else {
+                            None
+                        }
+                    });
+                let part = fade.unwrap_or(if at.x - x0 < EDGE {
+                    Hit::Left
                 } else if x1 - at.x < EDGE {
-                    Some(false)
+                    Hit::Right
                 } else {
-                    None
-                };
-                (track.id, clip.id, edge)
+                    Hit::Body
+                });
+                (track.id, clip.id, part)
             })
         })
     }
 
-    fn down(&mut self, cx: &mut EventCx, p: &Pointer) -> bool {
+    fn ruler_down(&mut self, cx: &mut EventCx, p: &Pointer, double: bool) -> bool {
         let at = p.position;
-        let double = self.double(at);
+        if at.x < HEADER {
+            return false;
+        }
         let m = self.s.model.borrow();
-        let bar = bar_beats(&m.project);
-        let g = grid(m.zoom, bar);
-        if at.y < RULER {
-            if at.x < HEADER {
-                return false;
-            }
-            let beat = beat_of(&m, at.x);
-            let beat = if p.modifiers.alt { beat } else { snap(beat, g) };
-            drop(m);
-            if p.modifiers.shift {
-                self.drag = Some(Drag::Loop {
-                    anchor: beat,
-                    end: beat,
-                });
+        let beat = beat_of(&m, at.x);
+        let marker = m.project.markers.iter().find(|mk| {
+            let x = x_of(&m, beats(mk.at));
+            at.y < 16.0 && at.x >= x - 4.0 && at.x <= x + 90.0
+        });
+        if let Some(marker) = marker {
+            let tick = marker.at;
+            if m.tool == Tool::Eraser {
+                self.s.run("marker.remove", json!({ "at": beats(tick) }));
             } else {
-                self.drag = Some(Drag::Seek);
-                self.s.push(Action::Seek(to_tick(beat)));
+                self.s.push(Action::Seek(tick));
             }
-            cx.capture_pointer();
             return true;
         }
-        if at.x < HEADER {
-            let Some(index) = lane_at(&m, at.y) else {
-                return false;
-            };
-            let Some(track) = m.project.tracks.get(index) else {
-                return false;
-            };
-            let y = lane_y(&m, index);
-            let id = track.id;
-            if mute_chip(y).contains(at) {
-                self.s
-                    .run("track.set", json!({ "track": id, "mute": !track.mute }));
-            } else if solo_chip(y).contains(at) {
-                self.s
-                    .run("track.set", json!({ "track": id, "solo": !track.solo }));
-            } else if arm_chip(y).contains(at) && track.kind == TrackKind::Audio {
-                self.s
-                    .run("track.set", json!({ "track": id, "arm": !track.arm }));
+        let beat = snapped(&m, beat, p.modifiers);
+        if double {
+            let number = m.project.markers.len() + 1;
+            let name = format!("{} {number}", m.lang.tr("Marker"));
+            self.s
+                .run("marker.add", json!({ "at": beat, "name": name }));
+            return true;
+        }
+        drop(m);
+        if p.modifiers.shift {
+            self.drag = Some(Drag::Loop {
+                anchor: beat,
+                end: beat,
+            });
+        } else {
+            self.drag = Some(Drag::Seek);
+            self.s.push(Action::Seek(to_tick(beat)));
+        }
+        cx.capture_pointer();
+        true
+    }
+
+    fn header_down(&mut self, cx: &mut EventCx, p: &Pointer, double: bool) -> bool {
+        let at = p.position;
+        let m = self.s.model.borrow();
+        let Some(index) = lane_at(&m, at.y) else {
+            self.s.push(Action::Select {
+                track: None,
+                clip: None,
+            });
+            return true;
+        };
+        let Some(track) = m.project.tracks.get(index) else {
+            return false;
+        };
+        let y = lane_y(&m, index);
+        let id = track.id;
+        if mute_chip(y).contains(at) {
+            self.s
+                .run("track.set", json!({ "track": id, "mute": !track.mute }));
+        } else if solo_chip(y).contains(at) {
+            self.s
+                .run("track.set", json!({ "track": id, "solo": !track.solo }));
+        } else if arm_chip(y).contains(at) && track.kind == TrackKind::Audio {
+            self.s
+                .run("track.set", json!({ "track": id, "arm": !track.arm }));
+        } else if auto_chip(y).contains(at) {
+            drop(m);
+            let mut m = self.s.model.borrow_mut();
+            if !m.automation.remove(&id) {
+                m.automation.insert(id);
             }
+            drop(m);
+            self.s.changed();
+        } else if volume_rect(y).contains(at) {
+            if double {
+                self.s
+                    .run("track.set", json!({ "track": id, "volume_db": 0 }));
+            } else {
+                self.s.push(Action::BeginGesture);
+                self.s.run(
+                    "track.set",
+                    json!({ "track": id, "volume_db": volume_at(at.x) }),
+                );
+                self.drag = Some(Drag::Volume { track: id });
+                cx.capture_pointer();
+            }
+        } else if double {
+            self.s.push(Action::OpenDevices(id));
+        }
+        self.s.push(Action::Select {
+            track: Some(id),
+            clip: None,
+        });
+        true
+    }
+
+    /// The point of a track's volume automation near the pointer.
+    fn point_at(m: &Model, track: &Track, y: f32, at: Point) -> Option<(f64, f32)> {
+        track
+            .lane(&Target::Volume)?
+            .points
+            .iter()
+            .map(|p| (beats(p.at), p.value))
+            .find(|&(beat, db)| {
+                (x_of(m, beat) - at.x).abs() < 7.0 && (auto_y(y, db) - at.y).abs() < 9.0
+            })
+    }
+
+    fn automation_down(
+        &mut self,
+        cx: &mut EventCx,
+        p: &Pointer,
+        index: usize,
+        double: bool,
+    ) -> bool {
+        let at = p.position;
+        let m = self.s.model.borrow();
+        let Some(track) = m.project.tracks.get(index) else {
+            return false;
+        };
+        let y = lane_y(&m, index);
+        let id = track.id;
+        let point = Self::point_at(&m, track, y, at);
+        if let Some((beat, _)) = point
+            && (m.tool == Tool::Eraser || p.modifiers.command)
+        {
+            self.s.run(
+                "automation.remove",
+                json!({ "track": id, "target": "volume", "at": beat }),
+            );
+            return true;
+        }
+        if m.tool == Tool::Eraser {
+            return true;
+        }
+        let drawing = m.tool == Tool::Pencil || double;
+        if point.is_none() && !drawing {
             self.s.push(Action::Select {
                 track: Some(id),
                 clip: None,
             });
             return true;
         }
-        if let Some((track, clip, edge)) = Self::hit(&m, at) {
-            let Some(c) = m.project.clip(clip) else {
-                return true;
-            };
-            let (start, end) = span(&m.project, c);
-            let midi = matches!(c.content, Content::Midi(_));
-            let grab = beat_of(&m, at.x) - start;
-            drop(m);
-            self.s.push(Action::Select {
-                track: Some(track),
-                clip: Some(clip),
-            });
-            if double && midi {
-                self.s.push(Action::OpenRoll(clip));
-                return true;
-            }
-            self.drag = Some(match edge {
-                Some(left) => {
-                    let from = if left { start } else { end };
-                    Drag::Trim {
-                        clip,
-                        left,
-                        from,
-                        at: from,
-                    }
-                }
-                None => Drag::Move {
-                    clip,
-                    grab,
-                    from_start: start,
-                    from_track: track,
-                    start,
-                    track,
-                },
-            });
-            cx.capture_pointer();
-            return true;
+        let beat = point.map_or_else(|| snapped(&m, beat_of(&m, at.x), p.modifiers), |q| q.0);
+        self.drag = Some(Drag::Point {
+            track: id,
+            from: point.map(|q| q.0),
+            at: beat,
+            db: auto_db(y, at.y),
+        });
+        self.cursor = Cursor::Grabbing;
+        cx.capture_pointer();
+        cx.request_paint();
+        true
+    }
+
+    fn down(&mut self, cx: &mut EventCx, p: &Pointer) -> bool {
+        let at = p.position;
+        let double = self.double(at);
+        if at.y < RULER {
+            return self.ruler_down(cx, p, double);
         }
-        let track = lane_at(&m, at.y).and_then(|i| m.project.tracks.get(i));
-        let selected = track.map(|t| t.id);
-        if double
-            && let Some(t) = track
-            && t.kind == TrackKind::Instrument
+        if at.x < HEADER {
+            return self.header_down(cx, p, double);
+        }
+        let m = self.s.model.borrow();
+        let index = lane_at(&m, at.y);
+        if let Some(index) = index
+            && m.project
+                .tracks
+                .get(index)
+                .is_some_and(|t| m.automation.contains(&t.id))
         {
-            let at_beat = (beat_of(&m, at.x) / bar).floor() * bar;
-            self.s.run(
-                "clip.add_midi",
-                json!({ "track": t.id, "at": at_beat.max(0.0) }),
-            );
+            drop(m);
+            return self.automation_down(cx, p, index, double);
+        }
+        if let Some((track, clip, hit)) = Self::hit(&m, at) {
+            drop(m);
+            return self.clip_down(cx, p, (track, clip, hit), double);
+        }
+        let track = index.and_then(|i| m.project.tracks.get(i));
+        let selected = track.map(|t| t.id);
+        match m.tool {
+            Tool::Pencil => {
+                if let Some(t) = track
+                    && t.kind == TrackKind::Instrument
+                {
+                    let from = floored(&m, beat_of(&m, at.x));
+                    self.drag = Some(Drag::Draw {
+                        track: t.id,
+                        from,
+                        to: from,
+                    });
+                    cx.capture_pointer();
+                }
+            }
+            Tool::Pointer => {
+                if double
+                    && let Some(t) = track
+                    && t.kind == TrackKind::Instrument
+                {
+                    let bar = bar_beats(&m.project);
+                    let from = (beat_of(&m, at.x) / bar).floor() * bar;
+                    self.s.run(
+                        "clip.add_midi",
+                        json!({ "track": t.id, "at": from.max(0.0) }),
+                    );
+                } else {
+                    let add = p.modifiers.shift || p.modifiers.command;
+                    self.drag = Some(Drag::Marquee {
+                        from: at,
+                        to: at,
+                        add,
+                    });
+                    cx.capture_pointer();
+                }
+            }
+            Tool::Knife | Tool::Eraser | Tool::Mute => {}
         }
         self.s.push(Action::Select {
             track: selected,
@@ -244,50 +482,200 @@ impl Arrange {
         true
     }
 
-    fn moved(&mut self, cx: &mut EventCx, p: &Pointer) -> bool {
+    fn clip_down(
+        &mut self,
+        cx: &mut EventCx,
+        p: &Pointer,
+        (track, clip, hit): (Id, Id, Hit),
+        double: bool,
+    ) -> bool {
         let at = p.position;
         let m = self.s.model.borrow();
-        let g = grid(m.zoom, bar_beats(&m.project));
-        let snapped = |beat: f64| {
-            if p.modifiers.alt {
-                beat.max(0.0)
+        let Some(c) = m.project.clip(clip) else {
+            return true;
+        };
+        let (start, end) = span(&m.project, c);
+        match m.tool {
+            Tool::Knife => {
+                let cut = snapped(&m, beat_of(&m, at.x), p.modifiers);
+                if cut > start && cut < end {
+                    self.s.run("clip.split", json!({ "clip": clip, "at": cut }));
+                }
+                return true;
+            }
+            Tool::Eraser => {
+                self.s.run("clip.delete", json!({ "clip": clip }));
+                return true;
+            }
+            Tool::Mute => {
+                self.s
+                    .run("clip.set", json!({ "clip": clip, "muted": !c.muted }));
+                return true;
+            }
+            Tool::Pointer | Tool::Pencil => {}
+        }
+        let midi = matches!(c.content, Content::Midi(_));
+        if p.modifiers.shift || p.modifiers.command {
+            let mut clips = m.selected.clone();
+            if let Some(i) = clips.iter().position(|&x| x == clip) {
+                clips.remove(i);
             } else {
-                snap(beat, g)
+                clips.push(clip);
+            }
+            let primary = clips.last().copied();
+            self.s.push(Action::SelectClips { clips, primary });
+            return true;
+        }
+        let group: Vec<Id> = if m.selected.contains(&clip) {
+            m.selected.clone()
+        } else {
+            vec![clip]
+        };
+        self.s.push(Action::SelectClips {
+            clips: group.clone(),
+            primary: Some(clip),
+        });
+        if double && midi {
+            self.s.push(Action::OpenRoll(clip));
+            return true;
+        }
+        self.drag = Some(match hit {
+            Hit::Left | Hit::Right => {
+                let left = hit == Hit::Left;
+                let from = if left { start } else { end };
+                Drag::Trim {
+                    clip,
+                    left,
+                    from,
+                    at: from,
+                }
+            }
+            Hit::FadeIn | Hit::FadeOut => {
+                let fade_in = hit == Hit::FadeIn;
+                let (fi, fo) = fade_handles(&m, c).unwrap_or_default();
+                let length = if fade_in {
+                    beat_of(&m, fi) - start
+                } else {
+                    end - beat_of(&m, fo)
+                };
+                Drag::Fade {
+                    clip,
+                    fade_in,
+                    beats: length.max(0.0),
+                }
+            }
+            Hit::Body => {
+                let clips = group
+                    .iter()
+                    .filter_map(|&id| {
+                        let owner = m.project.clip_owner(id)?;
+                        let c = m.project.clip(id)?;
+                        Some((id, owner, beats(c.start)))
+                    })
+                    .collect();
+                Drag::Move {
+                    clips,
+                    primary: clip,
+                    grab: beat_of(&m, at.x) - start,
+                    delta: 0.0,
+                    over: Some(track),
+                }
+            }
+        });
+        cx.capture_pointer();
+        true
+    }
+
+    fn hover(&mut self, at: Point) {
+        let m = self.s.model.borrow();
+        self.cursor = if at.y < RULER || at.x < HEADER {
+            Cursor::Default
+        } else if lane_at(&m, at.y)
+            .and_then(|i| m.project.tracks.get(i))
+            .is_some_and(|t| m.automation.contains(&t.id))
+        {
+            Cursor::Crosshair
+        } else {
+            match (m.tool, Self::hit(&m, at)) {
+                (Tool::Pointer, Some((_, _, Hit::Left | Hit::Right))) => Cursor::ResizeHorizontal,
+                (Tool::Pointer, Some((_, _, Hit::FadeIn | Hit::FadeOut))) => Cursor::Hand,
+                (Tool::Pointer, Some(_)) => Cursor::Grab,
+                (Tool::Pencil | Tool::Knife, _) => Cursor::Crosshair,
+                (Tool::Eraser | Tool::Mute, Some(_)) => Cursor::Hand,
+                _ => Cursor::Default,
             }
         };
+    }
+
+    fn moved(&mut self, cx: &mut EventCx, p: &Pointer) -> bool {
+        let at = p.position;
+        if self.drag.is_none() {
+            self.hover(at);
+            return false;
+        }
+        let m = self.s.model.borrow();
+        let beat = beat_of(&m, at.x);
         match &mut self.drag {
-            None => {
-                self.cursor = match Self::hit(&m, at) {
-                    Some((_, _, Some(_))) if at.x > HEADER => Cursor::ResizeHorizontal,
-                    Some(_) if at.x > HEADER => Cursor::Grab,
-                    _ => Cursor::Default,
-                };
-                return false;
-            }
+            None => return false,
             Some(Drag::Seek) => {
-                let beat = snapped(beat_of(&m, at.x));
+                let beat = snapped(&m, beat, p.modifiers);
                 drop(m);
                 self.s.push(Action::Seek(to_tick(beat)));
                 return true;
             }
-            Some(Drag::Loop { end, .. }) => *end = snapped(beat_of(&m, at.x)),
-            Some(Drag::Trim { at: edge, .. }) => *edge = snapped(beat_of(&m, at.x)),
-            Some(Drag::Move {
-                grab,
-                start,
-                track,
-                from_track,
-                ..
+            Some(Drag::Volume { track }) => {
+                self.s.run(
+                    "track.set",
+                    json!({ "track": track, "volume_db": volume_at(at.x) }),
+                );
+            }
+            Some(Drag::Loop { end, .. }) => *end = snapped(&m, beat, p.modifiers),
+            Some(Drag::Trim { at: edge, .. }) => *edge = snapped(&m, beat, p.modifiers),
+            Some(Drag::Fade {
+                clip,
+                fade_in,
+                beats: length,
             }) => {
-                *start = snapped(beat_of(&m, at.x) - *grab);
-                let kind = m
-                    .project
-                    .track(*from_track)
-                    .map_or(TrackKind::Audio, |t| t.kind);
-                if let Some(t) = lane_at(&m, at.y).and_then(|i| m.project.tracks.get(i))
-                    && t.kind == kind
-                {
-                    *track = t.id;
+                if let Some(c) = m.project.clip(*clip) {
+                    let (start, end) = span(&m.project, c);
+                    let value = if *fade_in { beat - start } else { end - beat };
+                    *length = value.clamp(0.0, end - start);
+                }
+            }
+            Some(Drag::Marquee { to, .. }) => *to = at,
+            Some(Drag::Draw { from, to, .. }) => {
+                *to = snapped(&m, beat, p.modifiers).max(*from);
+            }
+            Some(Drag::Point {
+                track, at: t, db, ..
+            }) => {
+                if let Some(i) = m.project.tracks.iter().position(|x| x.id == *track) {
+                    *t = snapped(&m, beat, p.modifiers);
+                    *db = auto_db(lane_y(&m, i), at.y);
+                }
+            }
+            Some(Drag::Move {
+                clips,
+                primary,
+                grab,
+                delta,
+                over,
+            }) => {
+                let Some(&(_, from_track, start)) = clips.iter().find(|c| c.0 == *primary) else {
+                    return true;
+                };
+                let earliest = clips.iter().map(|c| c.2).fold(f64::MAX, f64::min);
+                *delta = (snapped(&m, beat - *grab, p.modifiers) - start).max(-earliest);
+                if clips.len() == 1 {
+                    let kind = m
+                        .project
+                        .track(from_track)
+                        .map_or(TrackKind::Audio, |t| t.kind);
+                    if let Some(t) = lane_at(&m, at.y).and_then(|i| m.project.tracks.get(i))
+                        && t.kind == kind
+                    {
+                        *over = Some(t.id);
+                    }
                 }
                 self.cursor = Cursor::Grabbing;
             }
@@ -303,6 +691,7 @@ impl Arrange {
         cx.request_paint();
         match drag {
             Drag::Seek => {}
+            Drag::Volume { .. } => self.s.push(Action::EndGesture),
             Drag::Loop { anchor, end } => {
                 let (start, end) = (anchor.min(end), anchor.max(end));
                 if end - start > 0.01 {
@@ -323,27 +712,117 @@ impl Arrange {
                     self.s.run("clip.trim", params);
                 }
             }
-            Drag::Move {
+            Drag::Fade {
                 clip,
-                from_start,
-                from_track,
-                start,
+                fade_in,
+                beats: length,
+            } => {
+                let m = self.s.model.borrow();
+                if let Some(c) = m.project.clip(clip) {
+                    let (start, end) = span(&m.project, c);
+                    let tempo = &m.project.tempo;
+                    let rate = m.project.sample_rate;
+                    let edge = if fade_in {
+                        start + length
+                    } else {
+                        end - length
+                    };
+                    let a = tempo.sample_at(to_tick(edge), rate);
+                    let b = tempo.sample_at(to_tick(if fade_in { start } else { end }), rate);
+                    let seconds = a.abs_diff(b) as f64 / f64::from(rate.max(1));
+                    let key = if fade_in { "fade_in_s" } else { "fade_out_s" };
+                    let mut params = json!({ "clip": clip });
+                    params[key] = json!(seconds);
+                    self.s.run("clip.set", params);
+                }
+            }
+            Drag::Marquee { from, to, add } => self.marquee(from, to, add),
+            Drag::Draw { track, from, to } => {
+                let m = self.s.model.borrow();
+                let length = if to - from < 0.01 {
+                    bar_beats(&m.project)
+                } else {
+                    to - from
+                };
+                self.s.run(
+                    "clip.add_midi",
+                    json!({ "track": track, "at": from, "length": length }),
+                );
+            }
+            Drag::Point {
                 track,
+                from,
+                at,
+                db,
+            } => {
+                self.s.push(Action::BeginGesture);
+                if let Some(from) = from
+                    && (from - at).abs() > 1e-9
+                {
+                    self.s.run(
+                        "automation.remove",
+                        json!({ "track": track, "target": "volume", "at": from }),
+                    );
+                }
+                self.s.run(
+                    "automation.set",
+                    json!({ "track": track, "target": "volume", "at": at, "value": db }),
+                );
+                self.s.push(Action::EndGesture);
+            }
+            Drag::Move {
+                clips,
+                primary,
+                delta,
+                over,
                 ..
             } => {
-                if (start - from_start).abs() > 1e-6 || track != from_track {
-                    self.s.run(
-                        "clip.move",
-                        json!({ "clip": clip, "at": start, "track": track }),
-                    );
-                    self.s.push(Action::Select {
-                        track: Some(track),
-                        clip: Some(clip),
+                let single = clips.len() == 1;
+                let moved = delta.abs() > 1e-6
+                    || single && clips.first().is_some_and(|c| Some(c.1) != over);
+                if moved {
+                    self.s.push(Action::BeginGesture);
+                    for &(clip, track, start) in &clips {
+                        let to = if single { over.unwrap_or(track) } else { track };
+                        self.s.run(
+                            "clip.move",
+                            json!({ "clip": clip, "at": start + delta, "track": to }),
+                        );
+                    }
+                    self.s.push(Action::EndGesture);
+                    self.s.push(Action::SelectClips {
+                        clips: clips.iter().map(|c| c.0).collect(),
+                        primary: Some(primary),
                     });
                 }
             }
         }
         true
+    }
+
+    /// Select the clips a rubber band touches.
+    fn marquee(&self, from: Point, to: Point, add: bool) {
+        let m = self.s.model.borrow();
+        if (from.x - to.x).abs() < 3.0 && (from.y - to.y).abs() < 3.0 {
+            return;
+        }
+        let (a, b) = (beat_of(&m, from.x.min(to.x)), beat_of(&m, from.x.max(to.x)));
+        let (top, bottom) = (from.y.min(to.y), from.y.max(to.y));
+        let mut clips = if add { m.selected.clone() } else { Vec::new() };
+        for (i, track) in m.project.tracks.iter().enumerate() {
+            let y = lane_y(&m, i);
+            if y + LANE < top || y > bottom {
+                continue;
+            }
+            for clip in &track.clips {
+                let (start, end) = span(&m.project, clip);
+                if start < b && end > a && !clips.contains(&clip.id) {
+                    clips.push(clip.id);
+                }
+            }
+        }
+        let primary = clips.first().copied();
+        self.s.push(Action::SelectClips { clips, primary });
     }
 
     fn wheel(&mut self, delta: Point) -> bool {
@@ -370,10 +849,6 @@ fn beats_end(project: &Project) -> f64 {
     last + bar_beats(project) * 4.0
 }
 
-fn to_tick(beat: f64) -> Tick {
-    (beat.max(0.0) * onda_time::PPQ as f64).round() as Tick
-}
-
 impl Widget for Arrange {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, constraints: Constraints) -> Size {
         let _ = self.s.version.get();
@@ -388,181 +863,18 @@ impl Widget for Arrange {
 
     fn paint(&self, p: &mut Painter, size: Size) {
         let _ = self.s.version.get();
+        let levels = self.s.levels.get();
         let m = self.s.model.borrow();
         let c = m.colors;
-        let lang = m.lang;
-        p.fill(rect(0.0, 0.0, size.width, size.height), 0.0, c.sunken);
-        let bar = bar_beats(&m.project);
-        let g = grid(m.zoom, bar);
-
-        // Lanes and grid.
-        for index in 0..m.project.tracks.len() {
-            let y = lane_y(&m, index);
-            if y + LANE < RULER || y > size.height {
-                continue;
-            }
-            let selected = m.project.tracks.get(index).map(|t| t.id) == m.track;
-            if selected {
-                p.fill(rect(HEADER, y, size.width - HEADER, LANE), 0.0, c.raised);
-            }
-            line(p, HEADER, y + LANE, size.width, y + LANE, c.line);
-        }
-        let first = (m.scroll_x / g).floor() * g;
-        let mut beat = first;
-        while x_of(&m, beat) < size.width {
-            let x = x_of(&m, beat);
-            if x >= HEADER {
-                let on_bar = (beat / bar - (beat / bar).round()).abs() < 1e-6;
-                let color = if on_bar {
-                    c.strong_line.mix(c.sunken, 0.6)
-                } else {
-                    c.line
-                };
-                line(p, x, RULER, x, size.height, color);
-            }
-            beat += g;
-        }
-
-        // Loop region and ruler.
-        p.fill(rect(0.0, 0.0, size.width, RULER), 0.0, c.panel);
-        let loop_span = match self.drag {
-            Some(Drag::Loop { anchor, end }) => Some((anchor.min(end), anchor.max(end), true)),
-            _ => m
-                .project
-                .loop_region
-                .map(|l| (beats(l.start), beats(l.end), l.enabled)),
-        };
-        if let Some((a, b, on)) = loop_span {
-            let (x0, x1) = (x_of(&m, a).max(HEADER), x_of(&m, b).max(HEADER));
-            let color = if on { c.accent } else { c.track };
-            p.fill(rect(x0, RULER - 6.0, x1 - x0, 5.0), 2.0, color);
-        }
-        let step = if f64::from(m.zoom) * bar >= 34.0 {
-            1
-        } else {
-            (34.0 / (f64::from(m.zoom) * bar)).ceil() as u64
-        };
-        let mut n = (m.scroll_x / bar).floor().max(0.0) as u64;
-        n -= n % step;
-        while x_of(&m, n as f64 * bar) < size.width {
-            let x = x_of(&m, n as f64 * bar);
-            if x >= HEADER {
-                line(p, x, 16.0, x, RULER, c.strong_line);
-                label(p, x + 4.0, 4.0, 48.0, 11.0, &format!("{}", n + 1), c.dim);
-            }
-            n += step;
-        }
-        for marker in &m.project.markers {
-            let x = x_of(&m, beats(marker.at));
-            if x >= HEADER && x < size.width {
-                line(p, x, 2.0, x, RULER, c.accent);
-                label(p, x + 22.0, 4.0, 110.0, 11.0, &marker.name, c.accent);
-            }
-        }
-        line(p, 0.0, RULER, size.width, RULER, c.strong_line);
-
-        // Clips.
-        for (index, track) in m.project.tracks.iter().enumerate() {
-            let y = lane_y(&m, index);
-            if y + LANE < RULER || y > size.height {
-                continue;
-            }
-            for clip in &track.clips {
-                let mut shown = clip.clone();
-                let mut y = y;
-                match self.drag {
-                    Some(Drag::Move {
-                        clip: id,
-                        start,
-                        track: to,
-                        ..
-                    }) if id == clip.id => {
-                        shown.start = to_tick(start);
-                        if let Some(i) = m.project.tracks.iter().position(|t| t.id == to) {
-                            y = lane_y(&m, i);
-                        }
-                    }
-                    _ => {}
-                }
-                let (mut a, mut b) = span(&m.project, &shown);
-                if let Some(Drag::Trim {
-                    clip: id, left, at, ..
-                }) = self.drag
-                    && id == clip.id
-                {
-                    if left {
-                        a = at.min(b - 0.05);
-                    } else {
-                        b = at.max(a + 0.05);
-                    }
-                }
-                self.clip(p, &m, track, &shown, (a, b), y, size.width);
-            }
-            // Volume automation, if any.
-            if let Some(lane) = track.lane(&Target::Volume) {
-                let to_y =
-                    |db: f32| y + LANE - 6.0 - (db + 48.0).clamp(0.0, 60.0) / 60.0 * (LANE - 12.0);
-                let points: Vec<Point> = lane
-                    .points
-                    .iter()
-                    .map(|pt| Point::new(x_of(&m, beats(pt.at)), to_y(pt.value)))
-                    .collect();
-                if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
-                {
-                    let mut all = vec![Point::new(HEADER, first.y)];
-                    all.extend(points.iter().copied().filter(|q| q.x >= HEADER));
-                    all.push(Point::new(size.width.max(last.x), last.y));
-                    p.line(
-                        all,
-                        nodui_kit_core::scene::Stroke {
-                            width: 1.5,
-                            color: c.warning,
-                        },
-                    );
-                }
-            }
-        }
-
-        // Track headers over everything scrolled under them.
-        p.fill(rect(0.0, RULER, HEADER, size.height - RULER), 0.0, c.panel);
-        line(p, HEADER, 0.0, HEADER, size.height, c.strong_line);
-        for (index, track) in m.project.tracks.iter().enumerate() {
-            let y = lane_y(&m, index);
-            if y + LANE < RULER || y > size.height {
-                continue;
-            }
-            if Some(track.id) == m.track {
-                p.fill(rect(0.0, y, HEADER, LANE), 0.0, c.raised);
-            }
-            p.fill(rect(0.0, y, 4.0, LANE), 0.0, track_color(track.color));
-            label(p, 12.0, y + 10.0, HEADER - 20.0, 13.0, &track.name, c.text);
-            chip(p, mute_chip(y), "M", track.mute, c.warning, &c);
-            chip(p, solo_chip(y), "S", track.solo, c.accent, &c);
-            if track.kind == TrackKind::Audio {
-                chip(p, arm_chip(y), "R", track.arm, c.danger, &c);
-            }
-            let kind = match track.kind {
-                TrackKind::Audio => lang.tr("Audio"),
-                TrackKind::Instrument => lang.tr("Instrument"),
-                TrackKind::Bus => lang.tr("Bus"),
-                TrackKind::Master => lang.tr("Master"),
-            };
-            label(p, 102.0, y + 41.0, 80.0, 11.0, kind, c.faint);
-            line(p, 0.0, y + LANE, HEADER, y + LANE, c.line);
-        }
-        p.fill(rect(0.0, 0.0, HEADER, RULER), 0.0, c.panel);
-        label(p, 12.0, 6.0, HEADER - 20.0, 12.0, lang.tr("Tracks"), c.dim);
-        line(p, 0.0, RULER, HEADER, RULER, c.strong_line);
-        if m.project.tracks.is_empty() {
-            label(
-                p,
-                HEADER + 24.0,
-                RULER + 24.0,
-                size.width - HEADER - 48.0,
-                14.0,
-                lang.tr("Add a track or import audio to begin."),
-                c.dim,
-            );
+        p.fill(rect(0.0, 0.0, size.width, size.height), 0.0, c.panel);
+        self.paint_grid(p, &m, size);
+        self.paint_clips(p, &m, size);
+        self.paint_ruler(p, &m, size);
+        self.paint_headers(p, &m, size, &levels);
+        if let Some(Drag::Marquee { from, to, .. }) = self.drag {
+            let (x, y) = (from.x.min(to.x).max(HEADER), from.y.min(to.y).max(RULER));
+            let r = rect(x, y, from.x.max(to.x) - x, from.y.max(to.y) - y);
+            outline(p, r, 4.0, c.selection.mix(c.panel, 0.5), c.accent);
         }
     }
 
@@ -578,6 +890,9 @@ impl Widget for Arrange {
                 ..
             } => self.up(cx),
             Event::PointerCancel => {
+                if matches!(self.drag, Some(Drag::Volume { .. })) {
+                    self.s.push(Action::EndGesture);
+                }
                 self.drag = None;
                 cx.request_paint();
                 true
@@ -597,6 +912,296 @@ impl Widget for Arrange {
 }
 
 impl Arrange {
+    fn paint_grid(&self, p: &mut Painter, m: &Model, size: Size) {
+        let c = m.colors;
+        for index in 0..m.project.tracks.len() {
+            let y = lane_y(m, index);
+            if y + LANE < RULER || y > size.height {
+                continue;
+            }
+            if m.project.tracks.get(index).map(|t| t.id) == m.track {
+                p.fill(rect(HEADER, y, size.width - HEADER, LANE), 0.0, c.raised);
+            }
+            line(p, HEADER, y + LANE, size.width, y + LANE, c.line);
+        }
+        let bar = bar_beats(&m.project);
+        let g = m.snap.step(m.zoom, bar).unwrap_or(1.0).max(0.125);
+        // Never denser than a line every six points.
+        let g = if f64::from(m.zoom) * g < 6.0 { bar } else { g };
+        let mut beat = (m.scroll_x / g).floor() * g;
+        while x_of(m, beat) < size.width {
+            let x = x_of(m, beat);
+            if x >= HEADER {
+                let on_bar = (beat / bar - (beat / bar).round()).abs() < 1e-6;
+                let color = if on_bar {
+                    c.strong_line.mix(c.panel, 0.6)
+                } else {
+                    c.line.mix(c.panel, 0.45)
+                };
+                line(p, x, RULER, x, size.height, color);
+            }
+            beat += g;
+        }
+    }
+
+    fn paint_ruler(&self, p: &mut Painter, m: &Model, size: Size) {
+        let c = m.colors;
+        p.fill(rect(HEADER, 0.0, size.width - HEADER, RULER), 0.0, c.sunken);
+        let loop_span = match self.drag {
+            Some(Drag::Loop { anchor, end }) => Some((anchor.min(end), anchor.max(end), true)),
+            _ => m
+                .project
+                .loop_region
+                .map(|l| (beats(l.start), beats(l.end), l.enabled)),
+        };
+        if let Some((a, b, on)) = loop_span {
+            let (x0, x1) = (x_of(m, a).max(HEADER), x_of(m, b).max(HEADER));
+            let color = if on { c.accent } else { c.track };
+            p.fill(rect(x0, RULER - 9.0, x1 - x0, 7.0), 3.5, color);
+        }
+        let bar = bar_beats(&m.project);
+        let width = f64::from(m.zoom) * bar;
+        let step = if width >= 34.0 {
+            1
+        } else {
+            (34.0 / width.max(0.1)).ceil() as u64
+        };
+        let mut n = (m.scroll_x / bar).floor().max(0.0) as u64;
+        n -= n % step.max(1);
+        while x_of(m, n as f64 * bar) < size.width {
+            let x = x_of(m, n as f64 * bar);
+            if x >= HEADER {
+                line(p, x, 20.0, x, RULER - 10.0, c.strong_line);
+                label(p, x + 4.0, 17.0, 48.0, 10.5, &format!("{}", n + 1), c.dim);
+            }
+            n += step.max(1);
+        }
+        for marker in &m.project.markers {
+            let x = x_of(m, beats(marker.at));
+            if x >= HEADER && x < size.width {
+                let w = 8.0 + marker.name.chars().count() as f32 * 6.2;
+                p.fill(rect(x, 2.0, w.min(96.0), 13.0), 3.0, c.accent);
+                label(p, x + 4.0, 2.5, 90.0, 10.0, &marker.name, c.on_accent);
+            }
+        }
+        line(p, 0.0, RULER, size.width, RULER, c.line);
+    }
+
+    fn paint_clips(&self, p: &mut Painter, m: &Model, size: Size) {
+        let c = m.colors;
+        for (index, track) in m.project.tracks.iter().enumerate() {
+            let y = lane_y(m, index);
+            if y + LANE < RULER || y > size.height {
+                continue;
+            }
+            let automating = m.automation.contains(&track.id);
+            for clip in &track.clips {
+                let mut shown = clip.clone();
+                let mut y = y;
+                if let Some(Drag::Move {
+                    clips, delta, over, ..
+                }) = &self.drag
+                    && let Some(moving) = clips.iter().find(|x| x.0 == clip.id)
+                {
+                    shown.start = to_tick(moving.2 + delta);
+                    if clips.len() == 1
+                        && let Some(i) =
+                            over.and_then(|to| m.project.tracks.iter().position(|t| t.id == to))
+                    {
+                        y = lane_y(m, i);
+                    }
+                }
+                let (mut a, mut b) = span(&m.project, &shown);
+                if let Some(Drag::Trim {
+                    clip: id, left, at, ..
+                }) = self.drag
+                    && id == clip.id
+                {
+                    if left {
+                        a = at.min(b - 0.05);
+                    } else {
+                        b = at.max(a + 0.05);
+                    }
+                }
+                self.clip(p, m, track, &shown, (a, b), y, size.width, automating);
+            }
+            if let Some(Drag::Draw {
+                track: id,
+                from,
+                to,
+            }) = self.drag
+                && id == track.id
+            {
+                let (x0, x1) = (x_of(m, from).max(HEADER), x_of(m, to).max(HEADER));
+                let color = track_color(track.color);
+                outline(
+                    p,
+                    rect(x0, y + 3.0, x1 - x0, LANE - 6.0),
+                    7.0,
+                    color.mix(c.panel, 0.7),
+                    color,
+                );
+            }
+            if automating {
+                self.automation(p, m, track, y, size.width);
+            } else if let Some(lane) = track.lane(&Target::Volume) {
+                let points = curve(
+                    m,
+                    lane.points.iter().map(|q| (beats(q.at), q.value)),
+                    y,
+                    size,
+                );
+                p.line(
+                    points,
+                    Stroke {
+                        width: 1.2,
+                        color: c.warning.mix(c.panel, 0.4),
+                    },
+                );
+            }
+        }
+        if m.project.tracks.is_empty() {
+            label(
+                p,
+                HEADER + 24.0,
+                RULER + 24.0,
+                size.width - HEADER - 48.0,
+                14.0,
+                m.lang.tr("Add a track or import audio to begin."),
+                c.dim,
+            );
+        }
+    }
+
+    /// The editable volume automation of a track.
+    fn automation(&self, p: &mut Painter, m: &Model, track: &Track, y: f32, width: f32) {
+        let c = m.colors;
+        let mut points: Vec<(f64, f32)> = track
+            .lane(&Target::Volume)
+            .map(|l| l.points.iter().map(|q| (beats(q.at), q.value)).collect())
+            .unwrap_or_default();
+        if let Some(Drag::Point {
+            track: id,
+            from,
+            at,
+            db,
+        }) = self.drag
+            && id == track.id
+        {
+            if let Some(from) = from {
+                points.retain(|q| (q.0 - from).abs() > 1e-9);
+            }
+            points.push((at, db));
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let size = Size::new(width, 0.0);
+        let zero = auto_y(y, 0.0);
+        line(p, HEADER, zero, width, zero, c.line);
+        let line_points = if points.is_empty() {
+            let flat = auto_y(y, track.volume_db.clamp(-48.0, 12.0));
+            vec![Point::new(HEADER, flat), Point::new(width, flat)]
+        } else {
+            curve(m, points.iter().copied(), y, size)
+        };
+        p.line(
+            line_points,
+            Stroke {
+                width: 2.0,
+                color: c.accent,
+            },
+        );
+        for (beat, db) in points {
+            let (x, py) = (x_of(m, beat), auto_y(y, db));
+            if x >= HEADER - 4.0 && x <= width {
+                outline(p, rect(x - 4.0, py - 4.0, 8.0, 8.0), 4.0, c.panel, c.accent);
+            }
+        }
+        if let Some(Drag::Point {
+            track: id, at, db, ..
+        }) = self.drag
+            && id == track.id
+        {
+            let x = x_of(m, at) + 8.0;
+            label(
+                p,
+                x,
+                auto_y(y, db) - 16.0,
+                70.0,
+                11.0,
+                &format!("{db:.1} dB"),
+                c.text,
+            );
+        }
+    }
+
+    fn paint_headers(&self, p: &mut Painter, m: &Model, size: Size, levels: &[Level]) {
+        let c = m.colors;
+        let lang = m.lang;
+        p.fill(rect(0.0, RULER, HEADER, size.height - RULER), 0.0, c.panel);
+        for (index, track) in m.project.tracks.iter().enumerate() {
+            let y = lane_y(m, index);
+            if y + LANE < RULER || y > size.height {
+                continue;
+            }
+            let selected = Some(track.id) == m.track;
+            let card = rect(4.0, y + 2.0, HEADER - 8.0, LANE - 4.0);
+            p.fill(card, 9.0, if selected { c.hover } else { c.sunken });
+            p.fill(
+                rect(9.0, y + 9.0, 4.0, LANE - 18.0),
+                2.0,
+                track_color(track.color),
+            );
+            label(p, 44.0, y + 9.0, HEADER - 70.0, 13.0, &track.name, c.text);
+            chip(p, mute_chip(y), "M", track.mute, c.warning, &c);
+            chip(p, solo_chip(y), "S", track.solo, c.accent, &c);
+            if track.kind == TrackKind::Audio {
+                chip(p, arm_chip(y), "R", track.arm, c.danger, &c);
+            }
+            let on = m.automation.contains(&track.id);
+            chip(p, auto_chip(y), "A", on, c.accent, &c);
+            // Volume.
+            let (x0, x1) = VOLUME;
+            let mid = y + 64.0;
+            p.fill(rect(x0, mid - 2.0, x1 - x0, 4.0), 2.0, c.track);
+            let at = x0 + fader_position(track.volume_db) * (x1 - x0);
+            p.fill(rect(x0, mid - 2.0, at - x0, 4.0), 2.0, c.accent);
+            outline(
+                p,
+                rect(at - 5.0, mid - 5.0, 10.0, 10.0),
+                5.0,
+                c.raised,
+                c.accent,
+            );
+            let db = if track.volume_db <= -60.0 {
+                "-∞".to_owned()
+            } else {
+                format!("{:+.1}", track.volume_db)
+            };
+            label(p, x1 + 14.0, mid - 7.0, 40.0, 10.5, &db, c.dim);
+            // Meter.
+            let level = levels.iter().find(|l| l.track == track.id);
+            let (left, right) = level.map_or((0.0, 0.0), |l| (l.left, l.right));
+            for (i, value) in [left, right].into_iter().enumerate() {
+                let x = HEADER - 19.0 + i as f32 * 6.0;
+                let height = LANE - 18.0;
+                p.fill(rect(x, y + 9.0, 4.0, height), 2.0, c.track);
+                let fill = meter(value) * height;
+                let color = if value >= 1.0 {
+                    c.danger
+                } else if value > 0.7 {
+                    c.warning
+                } else {
+                    c.success
+                };
+                p.fill(rect(x, y + 9.0 + height - fill, 4.0, fill), 2.0, color);
+            }
+        }
+        p.fill(rect(0.0, 0.0, HEADER, RULER), 0.0, c.panel);
+        label(p, 14.0, 9.0, HEADER - 20.0, 12.0, lang.tr("Tracks"), c.dim);
+        line(p, 0.0, RULER, HEADER, RULER, c.line);
+        line(p, HEADER, 0.0, HEADER, size.height, c.line);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn clip(
         &self,
@@ -607,17 +1212,42 @@ impl Arrange {
         (a, b): (f64, f64),
         y: f32,
         width: f32,
+        faded: bool,
     ) {
         let c = m.colors;
         let (x0, x1) = (x_of(m, a), x_of(m, b));
         if x1 < HEADER || x0 > width {
             return;
         }
-        let color = track_color(track.color);
-        let body = rect(x0, y + 3.0, x1 - x0, LANE - 6.0);
-        let selected = m.clip == Some(clip.id);
-        let fill = color.mix(c.panel, 0.72);
-        outline(p, body, 5.0, fill, if selected { c.text } else { color });
+        let mut color = track_color(track.color);
+        if clip.muted || faded {
+            color = color.mix(c.panel, 0.55);
+        }
+        let selected = m.selected.contains(&clip.id);
+        let body = rect(x0, y + 3.0, (x1 - x0).max(3.0), LANE - 6.0);
+        let tint = if c.dark { 0.68 } else { 0.78 };
+        let fill = color.mix(c.panel, tint);
+        let radius = 7.0f32.min(body.width() * 0.5);
+        p.fill(body, radius, fill);
+        // The title strip: rounded at the top only.
+        let strip = color.mix(c.panel, if c.dark { 0.35 } else { 0.45 });
+        p.fill(rect(x0, y + 3.0, body.width(), TITLE), radius, strip);
+        p.fill(
+            rect(x0, y + 3.0 + TITLE - radius, body.width(), radius),
+            0.0,
+            strip,
+        );
+        if selected {
+            p.push(nodui_kit_core::scene::Command::Rect {
+                rect: body,
+                radius,
+                fill: Color::rgba(0, 0, 0, 0),
+                stroke: Stroke {
+                    width: 2.0,
+                    color: c.accent,
+                },
+            });
+        }
         let title = if clip.name.is_empty() {
             &track.name
         } else {
@@ -626,14 +1256,15 @@ impl Arrange {
         let left = x0.max(HEADER);
         label(
             p,
-            left + 6.0,
-            y + 5.0,
+            left + 7.0,
+            y + 4.0,
             x1 - left - 10.0,
             11.0,
             title,
             c.text,
         );
-        let (top, bottom) = (y + 21.0, y + LANE - 6.0);
+        let (top, bottom) = (y + 3.0 + TITLE + 2.0, y + LANE - 6.0);
+        let ink = if clip.muted { c.faint } else { color };
         match &clip.content {
             Content::Audio(audio) => {
                 let Some(peaks) = m.peaks.get(&audio.media) else {
@@ -669,25 +1300,44 @@ impl Arrange {
                     x += 1.0;
                 }
                 if points.len() > 1 {
-                    p.line(points, nodui_kit_core::scene::Stroke { width: 1.0, color });
-                }
-                // Fades.
-                let x_frame = |frame: u64| {
-                    let tick = tempo.tick_at(start + frame, rate);
-                    x_of(m, beats(tick))
-                };
-                if audio.fade_in > 0 {
-                    line(p, x0, bottom, x_frame(audio.fade_in), top, c.text);
-                }
-                if audio.fade_out > 0 {
-                    line(
-                        p,
-                        x_frame(audio.frames - audio.fade_out),
-                        top,
-                        x1,
-                        bottom,
-                        c.text,
+                    p.line(
+                        points,
+                        Stroke {
+                            width: 1.0,
+                            color: ink,
+                        },
                     );
+                }
+                let (mut fi, mut fo) = fade_handles(m, clip).unwrap_or((x0, x1));
+                if let Some(Drag::Fade {
+                    clip: id,
+                    fade_in,
+                    beats: length,
+                }) = self.drag
+                    && id == clip.id
+                {
+                    if fade_in {
+                        fi = x_of(m, a + length);
+                    } else {
+                        fo = x_of(m, b - length);
+                    }
+                }
+                if fi > x0 + 0.5 {
+                    line(p, x0, bottom, fi, top, c.text);
+                }
+                if fo < x1 - 0.5 {
+                    line(p, fo, top, x1, bottom, c.text);
+                }
+                if m.clip == Some(clip.id) {
+                    for x in [fi, fo] {
+                        outline(
+                            p,
+                            rect(x - 4.0, top - 6.0, 8.0, 8.0),
+                            4.0,
+                            c.panel,
+                            c.accent,
+                        );
+                    }
                 }
             }
             Content::Midi(midi) => {
@@ -710,10 +1360,62 @@ impl Arrange {
                         continue;
                     }
                     let ny = bottom - f32::from(n.pitch - low + 1) * row;
-                    p.fill(rect(nx0, ny, nx1 - nx0 - 1.0, row.max(2.0)), 1.0, color);
+                    p.fill(rect(nx0, ny, nx1 - nx0 - 1.0, row.max(2.0)), 1.0, ink);
                 }
             }
         }
+    }
+}
+
+/// A meter's height for a linear level: -60 dB at the bottom, 0 dB at the top.
+pub(crate) fn meter(level: f32) -> f32 {
+    ((onda_dsp::gain_to_db(level) + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// An automation line across the whole lane, holding its first and last values outside them.
+fn curve(m: &Model, points: impl Iterator<Item = (f64, f32)>, y: f32, size: Size) -> Vec<Point> {
+    let points: Vec<Point> = points
+        .map(|(beat, db)| Point::new(x_of(m, beat), auto_y(y, db)))
+        .collect();
+    let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+        return Vec::new();
+    };
+    let mut all = vec![Point::new(HEADER, first.y)];
+    all.extend(points.iter().copied().filter(|q| q.x >= HEADER));
+    all.push(Point::new(size.width.max(last.x), last.y));
+    all
+}
+
+/// The track icons, painted by egui over the Nodui view at `area`.
+pub(crate) fn overlay(painter: &EguiPainter, area: egui::Rect, m: &Model) {
+    let palette = palette_of(m.colors.dark);
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(area.min.x, area.min.y + RULER),
+        egui::pos2(area.min.x + HEADER, area.max.y),
+    );
+    let painter = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
+    for (index, track) in m.project.tracks.iter().enumerate() {
+        let y = lane_y(m, index);
+        if y + LANE < RULER || y > area.height() {
+            continue;
+        }
+        let r = icon_rect(y);
+        let r = egui::Rect::from_min_size(
+            area.min + egui::vec2(r.min.x, r.min.y),
+            egui::vec2(r.width(), r.height()),
+        );
+        let kind = track.instrument.as_ref().map(|i| i.kind);
+        icons::paint(
+            &painter,
+            r,
+            18.0,
+            icons::track(track.kind, kind),
+            Ink::Node {
+                ink: egui_color(palette.text_primary),
+                accent: egui_color(palette.accent_default),
+                dark: m.colors.dark,
+            },
+        );
     }
 }
 
@@ -733,7 +1435,12 @@ impl Widget for Playhead {
         let m = self.s.model.borrow();
         let x = x_of(&m, beat);
         if x >= HEADER && x <= size.width {
-            line(p, x, 0.0, x, size.height, m.colors.text);
+            p.fill(
+                rect(x - 1.0, RULER - 10.0, 2.0, size.height),
+                1.0,
+                m.colors.accent,
+            );
+            p.fill(rect(x - 6.0, RULER - 13.0, 12.0, 7.0), 3.0, m.colors.accent);
         }
     }
 }

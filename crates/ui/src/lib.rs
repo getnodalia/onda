@@ -16,11 +16,15 @@
 
 mod app;
 mod arrange;
+mod browser;
 mod chrome;
 mod commands;
+mod dock;
 mod draw;
 mod i18n;
+mod icons;
 mod inspector;
+mod knob;
 mod layout;
 mod mixer;
 mod overlays;

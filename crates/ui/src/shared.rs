@@ -3,7 +3,7 @@
 //! [`Action`]s that the window applies through the session's commands.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nodui_kit_core::reactive::Signal;
@@ -60,6 +60,13 @@ pub(crate) enum Action {
         track: Option<Id>,
         clip: Option<Id>,
     },
+    /// Select several clips; `primary` is the one the panels show.
+    SelectClips {
+        clips: Vec<Id>,
+        primary: Option<Id>,
+    },
+    /// Open the editor on a track's devices.
+    OpenDevices(Id),
     Seek(Tick),
     OpenRoll(Id),
     Audition {
@@ -77,6 +84,12 @@ pub(crate) struct Model {
     pub lang: Lang,
     pub track: Option<Id>,
     pub clip: Option<Id>,
+    /// Every selected clip, the primary one included.
+    pub selected: Vec<Id>,
+    pub tool: Tool,
+    pub snap: Snap,
+    /// Tracks that show their volume automation for editing.
+    pub automation: HashSet<Id>,
     /// The clip open in the piano roll.
     pub roll: Option<Id>,
     /// The note selected in the piano roll, by start and pitch.
@@ -91,6 +104,15 @@ pub(crate) struct Model {
     pub mixer_x: f32,
 }
 
+/// The level of a track: what the meters show now, and the highest peak of the last moments.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Level {
+    pub track: Id,
+    pub left: f32,
+    pub right: f32,
+    pub hold: f32,
+}
+
 #[derive(Clone)]
 pub(crate) struct Shared {
     pub model: Rc<RefCell<Model>>,
@@ -98,8 +120,8 @@ pub(crate) struct Shared {
     pub version: Signal<u64>,
     /// The playhead, in beats.
     pub playhead: Signal<f64>,
-    /// Peak levels of the tracks and the master, left and right.
-    pub levels: Signal<Rc<Vec<(Id, f32, f32)>>>,
+    /// Levels of the tracks and the master.
+    pub levels: Signal<Rc<Vec<Level>>>,
     pub actions: Rc<RefCell<Vec<Action>>>,
 }
 
@@ -124,6 +146,109 @@ impl Shared {
 
     pub fn run(&self, id: &'static str, params: Value) {
         self.push(Action::Run(id, params));
+    }
+}
+
+/// What the pointer does in the arrangement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tool {
+    #[default]
+    Pointer,
+    Pencil,
+    Knife,
+    Eraser,
+    Mute,
+}
+
+impl Tool {
+    pub const ALL: [Self; 5] = [
+        Self::Pointer,
+        Self::Pencil,
+        Self::Knife,
+        Self::Eraser,
+        Self::Mute,
+    ];
+
+    /// The Nodalia icon of the tool.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Pointer => "select",
+            Self::Pencil => "pencil",
+            Self::Knife => "knife",
+            Self::Eraser => "eraser",
+            Self::Mute => "mute",
+        }
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Pointer => lang.tr("Pointer"),
+            Self::Pencil => lang.tr("Pencil"),
+            Self::Knife => lang.tr("Knife"),
+            Self::Eraser => lang.tr("Eraser"),
+            Self::Mute => lang.tr("Mute tool"),
+        }
+    }
+
+    /// What the tool does, for the status bar.
+    pub fn hint(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Pointer => lang.tr("Drag to move, trim or fade. Drag empty space to select."),
+            Self::Pencil => lang.tr("Drag on an instrument track to draw a clip."),
+            Self::Knife => lang.tr("Click a clip to split it."),
+            Self::Eraser => lang.tr("Click to delete clips, markers and automation points."),
+            Self::Mute => lang.tr("Click a clip to mute or unmute it."),
+        }
+    }
+}
+
+/// The grid that dragging sticks to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Snap {
+    #[default]
+    Auto,
+    Bar,
+    Beat,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    Off,
+}
+
+impl Snap {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Bar,
+        Self::Beat,
+        Self::Eighth,
+        Self::Sixteenth,
+        Self::ThirtySecond,
+        Self::Off,
+    ];
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Auto => lang.tr("Auto grid"),
+            Self::Bar => lang.tr("Bar"),
+            Self::Beat => "1/4",
+            Self::Eighth => "1/8",
+            Self::Sixteenth => "1/16",
+            Self::ThirtySecond => "1/32",
+            Self::Off => lang.tr("No snap"),
+        }
+    }
+
+    /// The step in beats at a zoom, or `None` when snapping is off.
+    pub fn step(self, zoom: f32, bar: f64) -> Option<f64> {
+        match self {
+            Self::Auto => Some(grid(zoom, bar)),
+            Self::Bar => Some(bar.max(0.25)),
+            Self::Beat => Some(1.0),
+            Self::Eighth => Some(0.5),
+            Self::Sixteenth => Some(0.25),
+            Self::ThirtySecond => Some(0.125),
+            Self::Off => None,
+        }
     }
 }
 

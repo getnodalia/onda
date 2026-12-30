@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The panel on the right: the selected track's instrument, effects and sends, and the selected
-//! clip.
+//! The panel on the right: the selected track's mix, output and sends, and the selected clip.
 
-use egui::{Align, Layout, RichText, ScrollArea, Ui};
+use egui::{Align, Layout, RichText, ScrollArea, Sense, Ui, vec2};
+use nodalia_theme::Palette;
 use nodalia_theme::for_egui::color;
 use nodalia_theme::slider::Slider;
-use onda_dsp::{EffectKind, ParamInfo, ParamScale};
-use onda_engine::instrument_params;
-use onda_project::{Content, Id, InstrumentKind, TrackKind};
+use onda_project::{Content, Id, Output, TrackKind};
 use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::i18n::Lang;
+use crate::icons::{self, Ink};
 use crate::mixer::kind_name;
 use crate::shared::{Action, Shared, beats};
-use crate::widgets::{icon_button, section};
+use crate::widgets::{is_dark, section};
+
+/// The colours a track can take.
+const SWATCHES: [[u8; 3]; 10] = [
+    [0x14, 0xBF, 0xCB],
+    [0x3B, 0x82, 0xF6],
+    [0x8B, 0x5C, 0xF6],
+    [0xD9, 0x46, 0xEF],
+    [0xEC, 0x48, 0x99],
+    [0xEF, 0x44, 0x44],
+    [0xF9, 0x73, 0x16],
+    [0xEA, 0xB3, 0x08],
+    [0x22, 0xC5, 0x5E],
+    [0x78, 0x71, 0x6C],
+];
 
 pub(crate) fn param_name(lang: Lang, id: &str, english: &'static str) -> &'static str {
     match id {
@@ -108,44 +121,33 @@ fn slider(
     }
 }
 
-fn param_row(
-    ui: &mut Ui,
-    s: &Shared,
-    lang: Lang,
-    info: &'static ParamInfo,
-    value: f32,
-    run: impl Fn(f64) -> (&'static str, Value),
-) {
-    let name = param_name(lang, info.id, info.name);
-    if info.scale == ParamScale::Toggle {
-        let mut on = value >= 0.5;
-        if ui.checkbox(&mut on, name).changed() {
-            let (id, params) = run(f64::from(u8::from(on)));
-            s.run(id, params);
-        }
-        return;
-    }
-    ui.label(RichText::new(name).small());
-    let range = f64::from(info.min)..=f64::from(info.max);
-    let log = info.scale == ParamScale::Log;
-    let unit = if info.unit.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", info.unit)
-    };
-    slider(
-        ui,
-        s,
-        |v| {
-            Slider::new(v, range)
-                .logarithmic(log)
-                .suffix(unit)
-                .max_decimals(2)
-                .width(130.0)
-        },
-        f64::from(value),
-        run,
+fn caption(ui: &mut Ui, palette: &Palette, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .small()
+            .color(color(palette.text_secondary)),
     );
+}
+
+fn swatches(ui: &mut Ui, palette: &Palette, s: &Shared, track: Id, current: [u8; 3]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for [r, g, b] in SWATCHES {
+            let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+            let fill = egui::Color32::from_rgb(r, g, b);
+            ui.painter().circle_filled(rect.center(), 7.0, fill);
+            if current == [r, g, b] {
+                ui.painter().circle_stroke(
+                    rect.center(),
+                    8.5,
+                    egui::Stroke::new(1.5, color(palette.text_primary)),
+                );
+            }
+            if response.clicked() {
+                s.run("track.set", json!({ "track": track, "color": [r, g, b] }));
+            }
+        }
+    });
 }
 
 pub(crate) fn show(ui: &mut Ui, app: &mut App) {
@@ -177,38 +179,101 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
     let s = app.shared.clone();
     let name_edit = &mut app.name_edit;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.spacing_mut().slider_width = 130.0;
-        ui.add_space(6.0);
-        if track.kind == TrackKind::Master {
-            ui.label(RichText::new(lang.tr("Master")).strong().size(15.0));
-        } else {
-            let mut text = match name_edit {
-                Some((of, text)) if *of == track.id => text.clone(),
-                _ => track.name.clone(),
-            };
-            let response =
-                ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
-            if response.has_focus() || response.changed() {
-                *name_edit = Some((track.id, text.clone()));
-            }
-            if response.lost_focus() {
-                if text != track.name && !text.trim().is_empty() {
-                    s.run("track.set", json!({ "track": track.id, "name": text }));
+        ui.spacing_mut().slider_width = 140.0;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+            let instrument = track.instrument.as_ref().map(|i| i.kind);
+            icons::paint(
+                ui.painter(),
+                rect,
+                22.0,
+                icons::track(track.kind, instrument),
+                Ink::Node {
+                    ink: color(palette.text_primary),
+                    accent: color(palette.accent_default),
+                    dark: is_dark(&palette),
+                },
+            );
+            if track.kind == TrackKind::Master {
+                ui.label(RichText::new(lang.tr("Master")).strong().size(15.0));
+            } else {
+                let mut text = match name_edit {
+                    Some((of, text)) if *of == track.id => text.clone(),
+                    _ => track.name.clone(),
+                };
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
+                if response.has_focus() || response.changed() {
+                    *name_edit = Some((track.id, text.clone()));
                 }
-                *name_edit = None;
+                if response.lost_focus() {
+                    if text != track.name && !text.trim().is_empty() {
+                        s.run("track.set", json!({ "track": track.id, "name": text }));
+                    }
+                    *name_edit = None;
+                }
             }
-        }
+        });
         let kind = match track.kind {
             TrackKind::Audio => lang.tr("Audio track"),
             TrackKind::Instrument => lang.tr("Instrument track"),
             TrackKind::Bus => lang.tr("Bus"),
             TrackKind::Master => lang.tr("Mix output"),
         };
-        ui.label(
-            RichText::new(kind)
-                .small()
-                .color(color(palette.text_secondary)),
+        caption(ui, &palette, kind);
+        if track.kind != TrackKind::Master {
+            ui.add_space(2.0);
+            swatches(ui, &palette, &s, track.id, track.color);
+        }
+
+        section(ui, &palette, lang.tr("Mix"));
+        let id = track.id;
+        caption(ui, &palette, lang.tr("Volume"));
+        slider(
+            ui,
+            &s,
+            |v| Slider::new(v, -60.0..=6.0).suffix(" dB").max_decimals(1),
+            f64::from(track.volume_db.max(-60.0)),
+            |v| ("track.set", json!({ "track": id, "volume_db": v })),
         );
+        caption(ui, &palette, lang.tr("Pan"));
+        slider(
+            ui,
+            &s,
+            |v| Slider::new(v, -1.0..=1.0).max_decimals(2),
+            f64::from(track.pan),
+            |v| ("track.set", json!({ "track": id, "pan": v })),
+        );
+        if track.kind != TrackKind::Master {
+            caption(ui, &palette, lang.tr("Output"));
+            let current = match track.output {
+                Output::Master => lang.tr("Master").to_owned(),
+                Output::Bus(bus) => buses
+                    .iter()
+                    .find(|b| b.0 == bus)
+                    .map_or_else(|| lang.tr("Unknown").to_owned(), |b| b.1.clone()),
+            };
+            egui::ComboBox::from_id_salt("onda_output")
+                .width(ui.available_width().min(200.0))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(track.output == Output::Master, lang.tr("Master"))
+                        .clicked()
+                    {
+                        s.run("track.set", json!({ "track": id, "output": "master" }));
+                    }
+                    for (bus, name) in &buses {
+                        if ui
+                            .selectable_label(track.output == Output::Bus(*bus), name)
+                            .clicked()
+                        {
+                            s.run("track.set", json!({ "track": id, "output": bus }));
+                        }
+                    }
+                });
+        }
         if track.kind == TrackKind::Audio {
             let mut arm = track.arm;
             if ui
@@ -218,111 +283,6 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 s.run("track.set", json!({ "track": track.id, "arm": arm }));
             }
         }
-
-        if let Some(instrument) = &track.instrument {
-            section(ui, &palette, lang.tr("Instrument"));
-            let names = [
-                (InstrumentKind::Synth, "synth", lang.tr("Synth")),
-                (InstrumentKind::Sampler, "sampler", lang.tr("Sampler")),
-                (InstrumentKind::Drums, "drums", lang.tr("Drums")),
-            ];
-            ui.horizontal(|ui| {
-                for (kind, key, name) in names {
-                    if ui.selectable_label(instrument.kind == kind, name).clicked()
-                        && instrument.kind != kind
-                    {
-                        s.run("instrument.set", json!({ "track": track.id, "kind": key }));
-                    }
-                }
-            });
-            for info in instrument_params(instrument.kind) {
-                let value = instrument
-                    .params
-                    .get(info.id)
-                    .copied()
-                    .unwrap_or(info.default);
-                let id = track.id;
-                param_row(ui, &s, lang, info, value, |v| {
-                    (
-                        "instrument.set",
-                        json!({ "track": id, "param": info.id, "value": v }),
-                    )
-                });
-            }
-        }
-
-        section(ui, &palette, lang.tr("Effects"));
-        for (index, device) in track.inserts.iter().enumerate() {
-            ui.push_id(device.id, |ui| {
-                let kind = EffectKind::from_id(&device.kind);
-                let header = ui.horizontal(|ui| {
-                    let mut enabled = device.enabled;
-                    if ui.checkbox(&mut enabled, "").changed() {
-                        s.run(
-                            "device.set",
-                            json!({ "device": device.id, "enabled": enabled }),
-                        );
-                    }
-                    ui.label(RichText::new(kind_name(lang, &device.kind)).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(
-                            ui,
-                            &palette,
-                            "close",
-                            lang.tr("Remove effect"),
-                            false,
-                            None,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            s.run("device.remove", json!({ "device": device.id }));
-                        }
-                        if index > 0 && ui.small_button("↑").clicked() {
-                            s.run(
-                                "device.move",
-                                json!({ "device": device.id, "index": index - 1 }),
-                            );
-                        }
-                        if index + 1 < track.inserts.len() && ui.small_button("↓").clicked() {
-                            s.run(
-                                "device.move",
-                                json!({ "device": device.id, "index": index + 1 }),
-                            );
-                        }
-                    });
-                });
-                let _ = header;
-                let Some(kind) = kind else {
-                    return;
-                };
-                egui::CollapsingHeader::new(lang.tr("Settings"))
-                    .default_open(track.inserts.len() < 3)
-                    .show(ui, |ui| {
-                        for info in kind.params() {
-                            let value = device.params.get(info.id).copied().unwrap_or(info.default);
-                            let id = device.id;
-                            param_row(ui, &s, lang, info, value, |v| {
-                                (
-                                    "device.set",
-                                    json!({ "device": id, "param": info.id, "value": v }),
-                                )
-                            });
-                        }
-                    });
-            });
-        }
-        ui.menu_button(format!("+ {}", lang.tr("Effect")), |ui| {
-            for kind in EffectKind::ALL {
-                if ui.button(kind_name(lang, kind.id())).clicked() {
-                    s.run(
-                        "device.add",
-                        json!({ "track": track.id, "kind": kind.id() }),
-                    );
-                    ui.close();
-                }
-            }
-        });
 
         if track.kind != TrackKind::Master && !buses.is_empty() {
             section(ui, &palette, lang.tr("Sends"));
@@ -338,7 +298,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                     s.run("send.set", params);
                 }
                 if let Some(send) = send {
-                    let (id, bus) = (track.id, *bus);
+                    let bus = *bus;
                     slider(
                         ui,
                         &s,
@@ -362,24 +322,47 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
             }
         }
 
+        section(ui, &palette, lang.tr("Devices"));
+        if track.inserts.is_empty() {
+            caption(ui, &palette, lang.tr("No effects yet."));
+        }
+        for device in &track.inserts {
+            ui.horizontal(|ui| {
+                let mut enabled = device.enabled;
+                if ui.checkbox(&mut enabled, "").changed() {
+                    s.run(
+                        "device.set",
+                        json!({ "device": device.id, "enabled": enabled }),
+                    );
+                }
+                let name = RichText::new(kind_name(lang, &device.kind));
+                if ui.add(egui::Button::new(name).frame(false)).clicked() {
+                    s.push(Action::OpenDevices(track.id));
+                }
+            });
+        }
+        if ui.button(lang.tr("Open devices")).clicked() {
+            s.push(Action::OpenDevices(track.id));
+        }
+
         let Some(clip) = &clip else {
             return;
         };
         section(ui, &palette, lang.tr("Clip"));
         ui.label(RichText::new(&clip.name).strong());
-        ui.label(
-            RichText::new(format!(
-                "{} {:.2}",
-                lang.tr("Starts at beat"),
-                beats(clip.start)
-            ))
-            .small()
-            .color(color(palette.text_secondary)),
+        caption(
+            ui,
+            &palette,
+            &format!("{} {:.2}", lang.tr("Starts at beat"), beats(clip.start)),
         );
         let id = clip.id;
+        let mut muted = clip.muted;
+        if ui.checkbox(&mut muted, lang.tr("Muted")).changed() {
+            s.run("clip.set", json!({ "clip": id, "muted": muted }));
+        }
         match &clip.content {
             Content::Audio(audio) => {
-                ui.label(RichText::new(lang.tr("Clip gain")).small());
+                caption(ui, &palette, lang.tr("Clip gain"));
                 slider(
                     ui,
                     &s,
@@ -392,7 +375,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                     (lang.tr("Fade in"), "fade_in_s", audio.fade_in),
                     (lang.tr("Fade out"), "fade_out_s", audio.fade_out),
                 ] {
-                    ui.label(RichText::new(label).small());
+                    caption(ui, &palette, label);
                     slider(
                         ui,
                         &s,
@@ -409,12 +392,32 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 if ui.checkbox(&mut reverse, lang.tr("Reverse")).changed() {
                     s.run("clip.set", json!({ "clip": id, "reverse": reverse }));
                 }
+                if ui.button(lang.tr("Normalize")).clicked() {
+                    s.run("clip.normalize", json!({ "clip": id }));
+                }
+                caption(ui, &palette, lang.tr("Pitch"));
+                ui.horizontal(|ui| {
+                    for (label, semitones) in [("-12", -12), ("-1", -1), ("+1", 1), ("+12", 12)] {
+                        if ui.button(label).clicked() {
+                            s.run("clip.pitch", json!({ "clip": id, "semitones": semitones }));
+                        }
+                    }
+                });
+                caption(ui, &palette, lang.tr("Time stretch"));
+                ui.horizontal(|ui| {
+                    for (label, ratio) in [("×0.5", 0.5), ("×0.9", 0.9), ("×1.1", 1.1), ("×2", 2.0)]
+                    {
+                        if ui.button(label).clicked() {
+                            s.run("clip.stretch", json!({ "clip": id, "ratio": ratio }));
+                        }
+                    }
+                });
             }
             Content::Midi(midi) => {
-                ui.label(
-                    RichText::new(format!("{} {}", midi.notes.len(), lang.tr("notes")))
-                        .small()
-                        .color(color(palette.text_secondary)),
+                caption(
+                    ui,
+                    &palette,
+                    &format!("{} {}", midi.notes.len(), lang.tr("notes")),
                 );
                 ui.horizontal(|ui| {
                     if ui.button(lang.tr("Edit notes")).clicked() {
@@ -426,7 +429,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 });
             }
         }
-        ui.horizontal(|ui| {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             if ui.button(lang.tr("Duplicate")).clicked() {
                 s.run("clip.duplicate", json!({ "clip": id }));
             }

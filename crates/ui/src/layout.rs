@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The window's layout: the top bar, the status bar, the piano roll, the inspector and the
-//! arrangement or mixer in the middle.
+//! The window's layout: islands on the window background. The top bar holds the menu, the
+//! transport and the tools; under it, the browser, the arrangement or mixer with the editor below,
+//! and the inspector.
 
 use egui::{Align, Frame, Layout, Margin, RichText, Ui, pos2, vec2};
+use nodalia_theme::Palette;
+use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::color;
 
 use crate::app::{App, Tab};
+use crate::arrange;
+use crate::browser;
 use crate::chrome;
 use crate::commands::{Cmd, MENUS, menu_title};
+use crate::dock;
 use crate::inspector;
+use crate::mixer;
+use crate::shared::{Snap, Tool};
 use crate::widgets::icon_button;
 
-const BAR: f32 = 44.0;
+/// The gap between islands, and half of it.
+const GAP: i8 = 8;
+const HALF: i8 = 4;
+const BAR: f32 = 64.0;
+/// Where the "add track" button sits over the arrangement's header.
+const ADD_TRACK: (f32, f32) = (arrange::HEADER - 38.0, 4.0);
 
 pub(crate) fn show(ui: &mut Ui, app: &mut App) {
     let ndl = chrome::NDL_CONTROLS_POSSIBLE && !app.prefs.native_controls;
@@ -19,33 +32,78 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         chrome::resize_edges(ui);
     }
     let palette = app.palette();
-    let panel = Frame::NONE.fill(color(palette.surface_panel));
+    let look = Look::new(palette);
+    let window = color(palette.surface_window);
+    let margin = |left, right, top, bottom| {
+        Frame::NONE.fill(window).inner_margin(Margin {
+            left,
+            right,
+            top,
+            bottom,
+        })
+    };
     egui::Panel::top("onda_bar")
         .exact_size(BAR)
-        .frame(panel.inner_margin(Margin::symmetric(8, 0)))
-        .show(ui, |ui| header(ui, app, ndl));
+        .frame(margin(GAP, GAP, GAP, HALF))
+        .show_separator_line(false)
+        .show(ui, |ui| top_bar(ui, app, ndl));
     egui::Panel::bottom("onda_status")
-        .exact_size(24.0)
-        .frame(panel.inner_margin(Margin::symmetric(10, 0)))
+        .exact_size(26.0)
+        .frame(margin(GAP + 6, GAP + 6, 0, 4))
+        .show_separator_line(false)
         .show(ui, |ui| status(ui, app));
-    let roll_open = app.shared.model.borrow().roll.is_some();
-    if roll_open {
-        egui::Panel::bottom("onda_roll")
+    let browser_open = app.browser_open;
+    if browser_open {
+        egui::Panel::left("onda_browser")
             .resizable(true)
-            .default_size(280.0)
-            .size_range(140.0..=700.0)
-            .frame(Frame::NONE.fill(color(palette.surface_sunken)))
-            .show(ui, |ui| roll(ui, app));
+            .default_size(220.0)
+            .size_range(180.0..=320.0)
+            .frame(margin(GAP, HALF, HALF, HALF))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                island(ui, &look, 8, |ui| browser::show(ui, app));
+            });
     }
-    egui::Panel::right("onda_inspector")
-        .resizable(true)
-        .default_size(276.0)
-        .size_range(220.0..=420.0)
-        .frame(panel.inner_margin(Margin::symmetric(10, 4)))
-        .show(ui, |ui| inspector::show(ui, app));
+    let inspector_open = app.inspector_open;
+    if inspector_open {
+        egui::Panel::right("onda_inspector")
+            .resizable(true)
+            .default_size(276.0)
+            .size_range(240.0..=420.0)
+            .frame(margin(HALF, GAP, HALF, HALF))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                island(ui, &look, 10, |ui| inspector::show(ui, app));
+            });
+    }
+    let left = if browser_open { HALF } else { GAP };
+    let right = if inspector_open { HALF } else { GAP };
+    if app.editor_open {
+        egui::Panel::bottom("onda_editor")
+            .resizable(true)
+            .default_size(272.0)
+            .size_range(190.0..=640.0)
+            .frame(margin(left, right, HALF, HALF))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                island(ui, &look, 6, |ui| dock::show(ui, app));
+            });
+    }
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(color(palette.surface_sunken)))
-        .show(ui, |ui| centre(ui, app));
+        .frame(margin(left, right, HALF, HALF))
+        .show(ui, |ui| {
+            island(ui, &look, 0, |ui| centre(ui, app, &look));
+        });
+}
+
+/// Draw `add` inside an island that fills what is left of the panel.
+fn island(ui: &mut Ui, look: &Look, inner: i8, add: impl FnOnce(&mut Ui)) {
+    creator::island(look)
+        .inner_margin(Margin::same(inner))
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            add(ui);
+        });
 }
 
 fn menu(ui: &mut Ui, app: &mut App) {
@@ -58,13 +116,13 @@ fn menu(ui: &mut Ui, app: &mut App) {
             .color(color(palette.text_primary)),
     )
     .frame(false)
-    .min_size(vec2(30.0, 28.0));
+    .min_size(vec2(32.0, 30.0));
     let mut picked = None;
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
         ui.set_min_width(230.0);
         for (title, entries) in MENUS {
             ui.menu_button(menu_title(title, lang), |ui| {
-                ui.set_min_width(240.0);
+                ui.set_min_width(260.0);
                 for entry in *entries {
                     let Some(cmd) = entry else {
                         ui.separator();
@@ -107,138 +165,211 @@ fn position_text(app: &App) -> (String, String) {
     )
 }
 
-fn header(ui: &mut Ui, app: &mut App, ndl: bool) {
+/// A group of controls on a sunken background.
+fn pill(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
+    Frame::NONE
+        .fill(color(palette.surface_sunken))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(3, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.horizontal(add);
+        });
+}
+
+fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
     let lang = app.lang();
     let ctx = ui.ctx().clone();
     let palette = app.palette();
     let full = ui.max_rect();
+    ui.painter().rect_filled(
+        full,
+        egui::CornerRadius::same(creator::layout::ISLAND_RADIUS),
+        color(palette.surface_panel),
+    );
     if ndl {
         chrome::drag_area(ui, full);
     }
-    let right = if ndl { chrome::CONTROLS_WIDTH } else { 0.0 };
-    let content = egui::Rect::from_min_max(full.min, pos2(full.max.x - right, full.max.y));
+    let room = if ndl { chrome::CONTROLS_WIDTH } else { 0.0 };
+    let content = egui::Rect::from_min_max(
+        pos2(full.min.x + 6.0, full.min.y),
+        pos2(full.max.x - room - 6.0, full.max.y),
+    );
+    let width = content.width();
     let mut picked: Option<Cmd> = None;
     let mut bpm_edit = None;
+    let mut snap = app.shared.model.borrow().snap;
+    let tool = app.shared.model.borrow().tool;
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(content)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             menu(ui, app);
-            let name = app.project_name();
-            let dirty = if app.session.dirty() { "• " } else { "" };
-            ui.add_space(4.0);
-            ui.add_sized(
-                vec2(150.0, 20.0),
-                egui::Label::new(RichText::new(format!("{dirty}{name}")).strong())
-                    .truncate()
-                    .selectable(false),
-            );
-            ui.add_space(8.0);
-            let mut button = |ui: &mut Ui, icon: &str, cmd: Cmd, on: bool, lit, enabled| {
-                if icon_button(ui, &palette, icon, cmd.label(lang), on, lit, enabled).clicked() {
-                    picked = Some(cmd);
-                }
-            };
-            let playing = app.playing();
-            button(ui, "skip-previous", Cmd::ToStart, false, None, true);
-            let play = if playing { "pause" } else { "play" };
-            button(
-                ui,
-                play,
-                Cmd::PlayPause,
-                playing,
-                Some(color(palette.status_success_fg)),
-                true,
-            );
-            button(ui, "stop", Cmd::Stop, false, None, true);
-            let red = Some(color(palette.status_danger_fg));
-            button(ui, "record", Cmd::Record, app.recording(), red, true);
-            let looping = app.session.project().loop_region.is_some_and(|r| r.enabled);
-            let accent = Some(color(palette.accent_default));
-            button(ui, "repeat", Cmd::Loop, looping, accent, true);
-            ui.add_space(8.0);
-            let (bars, time) = position_text(app);
-            Frame::NONE
-                .fill(color(palette.surface_sunken))
-                .corner_radius(7)
-                .inner_margin(Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    ui.add_sized(
-                        vec2(74.0, 20.0),
-                        egui::Label::new(RichText::new(bars).monospace().size(15.0))
-                            .selectable(false),
-                    );
-                    ui.add_sized(
-                        vec2(70.0, 20.0),
-                        egui::Label::new(
-                            RichText::new(time)
-                                .monospace()
-                                .color(color(palette.text_secondary)),
-                        )
+            if width >= 1220.0 {
+                let name = app.project_name();
+                let dirty = if app.session.dirty() { "• " } else { "" };
+                ui.add_sized(
+                    vec2(130.0, 20.0),
+                    egui::Label::new(RichText::new(format!("{dirty}{name}")).strong())
+                        .truncate()
                         .selectable(false),
-                    );
-                });
+                );
+            }
+            let playing = app.playing();
+            let looping = app.session.project().loop_region.is_some_and(|r| r.enabled);
+            let success = Some(color(palette.status_success_fg));
+            let danger = Some(color(palette.status_danger_fg));
+            let accent = Some(color(palette.accent_default));
+            pill(ui, &palette, |ui| {
+                let mut button = |ui: &mut Ui, icon: &str, cmd: Cmd, on: bool, lit| {
+                    if icon_button(ui, &palette, icon, cmd.label(lang), on, lit, true).clicked() {
+                        picked = Some(cmd);
+                    }
+                };
+                button(ui, "skip-previous", Cmd::ToStart, false, None);
+                button(ui, "stop", Cmd::Stop, false, None);
+                let play = if playing { "pause" } else { "play" };
+                button(ui, play, Cmd::PlayPause, playing, success);
+                button(ui, "record", Cmd::Record, app.recording(), danger);
+                button(ui, "loop-region", Cmd::Loop, looping, accent);
+                button(ui, "metronome", Cmd::Metronome, app.metronome, accent);
+            });
+            // The clock.
+            let (bars, time) = position_text(app);
             let project = app.session.project();
             let mut bpm = f64::from(project.tempo.milli_bpm_at(app.position_tick())) / 1000.0;
             let signature = project.tempo.signature;
-            let drag = ui.add(
-                egui::DragValue::new(&mut bpm)
-                    .range(20.0..=999.0)
-                    .speed(0.2)
-                    .max_decimals(3)
-                    .suffix(" BPM"),
-            );
-            if drag.drag_started() || drag.drag_stopped() || drag.changed() {
-                bpm_edit = Some((
-                    drag.drag_started(),
-                    drag.changed().then_some(bpm),
-                    drag.drag_stopped(),
-                ));
-            }
-            ui.label(
-                RichText::new(format!("{}/{}", signature.beats, signature.unit))
-                    .color(color(palette.text_secondary)),
-            );
-            ui.add_space(10.0);
-            if ui
-                .selectable_label(app.tab == Tab::Arrange, lang.tr("Arrangement"))
-                .clicked()
-            {
-                picked = Some(Cmd::ArrangeTab);
-            }
-            if ui
-                .selectable_label(app.tab == Tab::Mixer, lang.tr("Mixer"))
-                .clicked()
-                && app.tab != Tab::Mixer
-            {
-                picked = Some(Cmd::MixerTab);
-            }
-            ui.add_space(6.0);
-            ui.menu_button(format!("+ {}", lang.tr("Track")), |ui| {
-                for cmd in [Cmd::AddAudio, Cmd::AddInstrument, Cmd::AddBus] {
-                    if ui.button(cmd.label(lang)).clicked() {
+            Frame::NONE
+                .fill(color(palette.surface_sunken))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(12, 3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(92.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(bars).monospace().size(17.0))
+                                    .selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(time)
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(color(palette.text_secondary)),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                        let drag = ui.add(
+                            egui::DragValue::new(&mut bpm)
+                                .range(20.0..=999.0)
+                                .speed(0.2)
+                                .max_decimals(3)
+                                .suffix(" BPM"),
+                        );
+                        if drag.drag_started() || drag.drag_stopped() || drag.changed() {
+                            bpm_edit = Some((
+                                drag.drag_started(),
+                                drag.changed().then_some(bpm),
+                                drag.drag_stopped(),
+                            ));
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}/{}", signature.beats, signature.unit))
+                                    .color(color(palette.text_secondary)),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+            pill(ui, &palette, |ui| {
+                for t in Tool::ALL {
+                    let cmd = Cmd::Tool(t);
+                    let lit = Some(color(palette.accent_default));
+                    if icon_button(ui, &palette, t.icon(), t.label(lang), tool == t, lit, true)
+                        .clicked()
+                    {
                         picked = Some(cmd);
-                        ui.close();
                     }
                 }
             });
-            let undo = app.session.can_undo();
-            let redo = app.session.can_redo();
-            let mut button = |ui: &mut Ui, icon: &str, cmd: Cmd, enabled| {
-                if icon_button(ui, &palette, icon, cmd.label(lang), false, None, enabled).clicked()
-                {
-                    picked = Some(cmd);
+            if width >= 960.0 {
+                egui::ComboBox::from_id_salt("onda_snap")
+                    .width(92.0)
+                    .selected_text(snap.label(lang))
+                    .show_ui(ui, |ui| {
+                        for s in Snap::ALL {
+                            ui.selectable_value(&mut snap, s, s.label(lang));
+                        }
+                    });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if width >= 1040.0 {
+                    let undo = app.session.can_undo().is_some();
+                    let redo = app.session.can_redo().is_some();
+                    pill(ui, &palette, |ui| {
+                        // Laid out right to left, so redo goes first.
+                        for (icon, cmd, enabled) in
+                            [("redo", Cmd::Redo, redo), ("undo", Cmd::Undo, undo)]
+                        {
+                            if icon_button(
+                                ui,
+                                &palette,
+                                icon,
+                                cmd.label(lang),
+                                false,
+                                None,
+                                enabled,
+                            )
+                            .clicked()
+                            {
+                                picked = Some(cmd);
+                            }
+                        }
+                    });
                 }
-            };
-            button(ui, "undo", Cmd::Undo, undo.is_some());
-            button(ui, "redo", Cmd::Redo, redo.is_some());
+                pill(ui, &palette, |ui| {
+                    let lit = Some(color(palette.accent_default));
+                    for (icon, cmd, on) in [
+                        ("panel-right", Cmd::Inspector, app.inspector_open),
+                        ("panel-bottom", Cmd::Editor, app.editor_open),
+                        ("sidebar", Cmd::Browser, app.browser_open),
+                    ] {
+                        if icon_button(ui, &palette, icon, cmd.label(lang), on, lit, true).clicked()
+                        {
+                            picked = Some(cmd);
+                        }
+                    }
+                });
+                pill(ui, &palette, |ui| {
+                    let lit = Some(color(palette.accent_default));
+                    for (icon, cmd, on) in [
+                        ("mixer", Cmd::MixerTab, app.tab == Tab::Mixer),
+                        ("timeline", Cmd::ArrangeTab, app.tab == Tab::Arrange),
+                    ] {
+                        if icon_button(ui, &palette, icon, cmd.label(lang), on, lit, true).clicked()
+                            && !(cmd == Cmd::MixerTab && on)
+                        {
+                            picked = Some(cmd);
+                        }
+                    }
+                });
+            });
         },
     );
     if ndl {
         let mode = app.dark_mode();
         chrome::controls(ui, full, &palette, mode, lang);
+    }
+    if snap != app.shared.model.borrow().snap {
+        app.shared.model.borrow_mut().snap = snap;
+        app.shared.changed();
     }
     if let Some((started, value, stopped)) = bpm_edit {
         if started {
@@ -259,6 +390,7 @@ fn header(ui: &mut Ui, app: &mut App, ndl: bool) {
 fn status(ui: &mut Ui, app: &mut App) {
     let lang = app.lang();
     let palette = app.palette();
+    let tool = app.shared.model.borrow().tool;
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         if let Some((text, error)) = &app.status {
             let ink = if *error {
@@ -267,6 +399,12 @@ fn status(ui: &mut Ui, app: &mut App) {
                 palette.text_secondary
             };
             ui.label(RichText::new(text).small().color(color(ink)));
+        } else if app.tab == Tab::Arrange {
+            ui.label(
+                RichText::new(tool.hint(lang))
+                    .small()
+                    .color(color(palette.text_tertiary)),
+            );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let rate = f64::from(app.session.project().sample_rate) / 1000.0;
@@ -288,63 +426,60 @@ fn status(ui: &mut Ui, app: &mut App) {
     });
 }
 
-fn roll(ui: &mut Ui, app: &mut App) {
+fn centre(ui: &mut Ui, app: &mut App, look: &Look) {
     let lang = app.lang();
     let palette = app.palette();
-    let mut close = false;
-    let title = {
-        let m = app.shared.model.borrow();
-        let track = m.roll.and_then(|id| {
-            m.project
-                .tracks
-                .iter()
-                .find(|t| t.clip(id).is_some())
-                .map(|t| (t, id))
-        });
-        track.map_or_else(String::new, |(t, id)| {
-            let name = t.clip(id).map_or("", |c| c.name.as_str());
-            if name.is_empty() {
-                t.name.clone()
-            } else {
-                name.to_owned()
-            }
-        })
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("{} · {title}", lang.tr("Piano roll"))).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close =
-                icon_button(ui, &palette, "close", lang.tr("Close"), false, None, true).clicked();
-        });
-    });
-    let size = ui.available_size();
-    let (_, _, host) = app.hosts();
-    let response = host.show(ui, size);
-    let zoom = ui.input(|i| i.zoom_delta());
-    if response.hovered() && (zoom - 1.0).abs() > 1e-3 {
-        let mut m = app.shared.model.borrow_mut();
-        m.roll_zoom = (m.roll_zoom * zoom).clamp(10.0, 800.0);
-        drop(m);
-        app.shared.changed();
-    }
-    if close {
-        app.shared.model.borrow_mut().roll = None;
-        app.shared.changed();
-    }
-}
-
-fn centre(ui: &mut Ui, app: &mut App) {
+    let ctx = ui.ctx().clone();
     let size = ui.available_size();
     app.arrange_width = size.x;
     let tab = app.tab;
-    let (arrange, mixer, _) = app.hosts();
+    let (arrange_host, mixer_host, _) = app.hosts();
     let response = match tab {
-        Tab::Arrange => arrange.show(ui, size),
-        Tab::Mixer => mixer.show(ui, size),
+        Tab::Arrange => arrange_host.show(ui, size),
+        Tab::Mixer => mixer_host.show(ui, size),
     };
+    let area = response.rect;
+    {
+        let m = app.shared.model.borrow();
+        match tab {
+            Tab::Arrange => arrange::overlay(ui.painter(), area, &m),
+            Tab::Mixer => mixer::overlay(ui.painter(), area, &m),
+        }
+    }
+    creator::round_island_corners(ui.painter(), look, area.expand(1.0));
     let zoom = ui.input(|i| i.zoom_delta());
     if tab == Tab::Arrange && response.hovered() && (zoom - 1.0).abs() > 1e-3 {
         app.zoom(zoom);
+    }
+    if tab != Tab::Arrange {
+        return;
+    }
+    let at = area.min + vec2(ADD_TRACK.0, ADD_TRACK.1);
+    let mut picked = None;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(at, vec2(30.0, 28.0))),
+        |ui| {
+            let button = icon_button(
+                ui,
+                &palette,
+                "new-item",
+                lang.tr("Add track"),
+                false,
+                None,
+                true,
+            );
+            egui::Popup::menu(&button).show(|ui| {
+                ui.set_min_width(200.0);
+                for cmd in [Cmd::AddAudio, Cmd::AddInstrument, Cmd::AddBus] {
+                    if ui.button(cmd.label(lang)).clicked() {
+                        picked = Some(cmd);
+                        ui.close();
+                    }
+                }
+            });
+        },
+    );
+    if let Some(cmd) = picked {
+        app.run_cmd(&ctx, cmd);
     }
 }

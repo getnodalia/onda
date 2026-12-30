@@ -5,7 +5,8 @@ use egui::accesskit::Role;
 use egui::{Color32, CornerRadius, Response, Sense, Ui, WidgetInfo, vec2};
 use nodalia_theme::Palette;
 use nodalia_theme::for_egui::color;
-use nodalia_theme::icons;
+
+use crate::icons::{self, Ink};
 
 /// A borderless button with an icon, lit in `lit` while `on`, with a name for screen readers and
 /// a hint.
@@ -43,16 +44,24 @@ pub(crate) fn icon_button(
         } else {
             color(palette.text_primary)
         };
-        if let Some(icon) = icons::get(name) {
-            icons::paint(
-                ui.painter(),
-                egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
-                icon,
-                icons::Style::bold(ink),
-            );
-        }
+        let ink = if !enabled || lit.is_some() && on {
+            Ink::Mono(ink)
+        } else {
+            Ink::Node {
+                ink,
+                accent: color(palette.accent_default),
+                dark: is_dark(palette),
+            }
+        };
+        icons::paint(ui.painter(), rect, 18.0, name, ink);
     }
     response.on_hover_text(label)
+}
+
+/// Whether the palette is the dark one.
+pub(crate) fn is_dark(p: &Palette) -> bool {
+    let c = p.surface_window;
+    u16::from(c.r) + u16::from(c.g) + u16::from(c.b) < 384
 }
 
 /// A small dim heading inside a panel.
