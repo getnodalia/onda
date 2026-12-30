@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use onda_engine::{RenderOptions, render};
-use onda_session::{COMMANDS, Session, autosave_path};
+use onda_session::{COMMANDS, Session, autosave_path, newer_autosave};
 use serde_json::{Value, json};
 
 struct Folder(PathBuf);
@@ -296,6 +296,41 @@ fn a_broken_project_is_reported_and_its_autosave_recovers_it() {
     assert!(other.dirty());
     run(&mut other, "file.save", json!({}));
     assert!(!autosave_path(&dir.0.join("a.onda")).exists());
+}
+
+#[test]
+fn work_never_saved_is_recovered_without_taking_a_file_and_can_be_given_up() {
+    let dir = Folder::new("untitled");
+    let fallback = dir.0.join("untitled.onda");
+    let mut s = demo();
+    run(
+        &mut s,
+        "track.add",
+        json!({ "kind": "audio", "name": "Kept" }),
+    );
+    s.autosave(&fallback).unwrap();
+    assert!(newer_autosave(&fallback));
+    let mut other = Session::default();
+    run(
+        &mut other,
+        "file.open",
+        json!({ "path": fallback, "recover": true, "untitled": true }),
+    );
+    assert!(other.project().tracks.iter().any(|t| t.name == "Kept"));
+    assert!(other.path().is_none() && other.dirty());
+    run(
+        &mut other,
+        "file.save",
+        json!({ "path": dir.file("c.onda") }),
+    );
+    assert!(
+        !autosave_path(&fallback).exists(),
+        "the offer is not repeated"
+    );
+
+    s.autosave(&fallback).unwrap();
+    s.discard_autosave().unwrap();
+    assert!(!newer_autosave(&fallback));
 }
 
 #[test]

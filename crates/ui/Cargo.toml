@@ -16,8 +16,14 @@ onda-dsp.workspace = true
 onda-media.workspace = true
 onda-project.workspace = true
 onda-session.workspace = true
+onda-engine.workspace = true
+onda-io.workspace = true
 serde_json.workspace = true
 egui.workspace = true
 nodui-kit-core.workspace = true
 nodui-kit-egui.workspace = true
 nodalia-theme.workspace = true
+rfd = "0.17"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nodalia-global-menu = { git = "https://github.com/getnodalia/nodalia-design", rev = "fa9f561bd22930a4f75dad023234125e4f8192ae" }

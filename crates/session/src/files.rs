@@ -97,11 +97,12 @@ pub(crate) fn save(session: &mut Session, path: &Path) -> Result<PathBuf, Comman
     let written = write_media(session, &mut project, &path)?;
     let text = to_json(&project)?;
     write_atomic(&path, text.as_bytes())?;
-    // The autosave is older than what was just written.
+    // Autosaves are older than what was just written.
     let autosave = autosave_path(&path);
     if autosave.exists() {
         std::fs::remove_file(autosave)?;
     }
+    session.discard_autosave()?;
     session.project = project;
     session.on_disk = written;
     session.path = Some(path.clone());
@@ -118,7 +119,28 @@ impl Session {
         let target = autosave_path(&base);
         write_atomic(&target, to_json(&project)?.as_bytes())?;
         self.on_disk = written;
+        self.autosaved = Some(target.clone());
         Ok(target)
+    }
+
+    /// Remove the autosave this session wrote or recovered, once it has been saved or given up.
+    pub fn discard_autosave(&mut self) -> Result<(), CommandError> {
+        if let Some(path) = self.autosaved.take()
+            && path.exists()
+        {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether there is an autosave of `path` holding changes the project file does not have.
+pub fn newer_autosave(path: &Path) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (modified(&autosave_path(path)), modified(path)) {
+        (Some(autosave), Some(project)) => autosave > project,
+        (Some(_), None) => true,
+        _ => false,
     }
 }
 
@@ -126,11 +148,7 @@ impl Session {
 pub(crate) fn open(path: &Path, recover: bool) -> Result<(Session, Vec<String>), CommandError> {
     let mut warnings = Vec::new();
     let autosave = autosave_path(path);
-    let newer = match (std::fs::metadata(&autosave), std::fs::metadata(path)) {
-        (Ok(a), Ok(p)) => a.modified()? > p.modified()?,
-        (Ok(_), Err(_)) => true,
-        _ => false,
-    };
+    let newer = newer_autosave(path);
     if recover && !newer {
         return err("there is no newer autosave to recover");
     }
@@ -172,6 +190,7 @@ pub(crate) fn open(path: &Path, recover: bool) -> Result<(Session, Vec<String>),
     if recover {
         // What was recovered is not in the project file yet.
         session.revision = 1;
+        session.autosaved = Some(autosave);
     }
     Ok((session, warnings))
 }

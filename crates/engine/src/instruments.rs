@@ -130,6 +130,21 @@ impl Instrument {
         self.values.get(index).copied().unwrap_or(0.0)
     }
 
+    /// Carry on with the voices `old` was sounding, if it is the same instrument.
+    pub fn adopt(&mut self, old: &mut Instrument) -> bool {
+        let same_sample = match (&self.sample, &old.sample) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.kind != old.kind || !same_sample {
+            return false;
+        }
+        core::mem::swap(&mut self.voices, &mut old.voices);
+        self.counter = old.counter;
+        true
+    }
+
     pub fn note_on(&mut self, pitch: u8, velocity: u8, seed: u64) {
         self.counter += 1;
         // A free voice, else the one released longest ago, else the oldest.

@@ -21,7 +21,7 @@ use onda_project::{Id, MediaRef, Project};
 use serde_json::Value;
 
 pub use commands::{COMMANDS, CommandInfo};
-pub use files::autosave_path;
+pub use files::{autosave_path, newer_autosave};
 
 /// Undo steps kept.
 const HISTORY: usize = 200;
@@ -76,6 +76,8 @@ pub struct Session {
     /// Counts every change, so a view knows when to rebuild.
     revision: u64,
     saved: u64,
+    /// The autosave written or recovered by this session.
+    autosaved: Option<PathBuf>,
     /// While a gesture is open, its edits share one undo step.
     gesture: Option<bool>,
 }
@@ -97,6 +99,7 @@ impl Session {
             redo: Vec::new(),
             revision: 0,
             saved: 0,
+            autosaved: None,
             gesture: None,
         }
     }
@@ -119,6 +122,11 @@ impl Session {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Forget which file the project came from, so saving asks for a new one.
+    pub(crate) fn detach(&mut self) {
+        self.path = None;
     }
 
     /// Whether there are changes not yet saved.

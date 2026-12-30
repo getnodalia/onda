@@ -37,7 +37,7 @@ macro_rules! commands {
 commands! {
     "file.new", "New project", "name?, sample_rate?";
     "file.demo", "Open the demo project", "";
-    "file.open", "Open project", "path, recover?";
+    "file.open", "Open project", "path, recover?, untitled? (recovered work with no file yet)";
     "file.save", "Save project", "path?";
     "file.export", "Export mix", "path (.wav .aiff .flac), bits? (16 24 32 32f), start?, end?";
     "media.import", "Import audio", "path, track?, at?";
@@ -110,6 +110,9 @@ pub(crate) fn execute(
                 p.opt_bool("recover")?.unwrap_or(false),
             )?;
             *session = opened;
+            if p.opt_bool("untitled")?.unwrap_or(false) {
+                session.detach();
+            }
             Ok(json!({ "warnings": warnings }))
         }
         "file.save" => {

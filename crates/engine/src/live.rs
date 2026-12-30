@@ -173,11 +173,12 @@ impl Processor {
         while let Some(command) = queue.pop_front() {
             match command {
                 Command::Load(mut new) => {
-                    if let Some(old) = self.engine.take() {
+                    if let Some(mut old) = self.engine.take() {
                         new.seek(old.position);
                         if old.playing {
                             new.play();
                         }
+                        new.inherit(&mut old);
                         // Full only if the interface stopped collecting; then the engine is kept
                         // until it can be handed back.
                         self.old.push(old);

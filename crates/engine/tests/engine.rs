@@ -7,8 +7,12 @@
 mod common;
 
 use common::{Builder, ramp};
-use onda_engine::{Engine, RenderOptions, render};
-use onda_project::{InstrumentKind, Lane, Output, Point, Send, Target, TrackKind};
+use onda_dsp::EffectKind;
+use onda_engine::{Engine, MediaPool, RenderOptions, live, render};
+use onda_project::{
+    Device, Instrument, InstrumentKind, Lane, Output, Point, Project, Send, Target, Track,
+    TrackKind,
+};
 use onda_time::PPQ;
 
 fn mix(builder: &Builder) -> Vec<f32> {
@@ -195,4 +199,47 @@ fn a_broken_project_does_not_compile() {
     b.get(a).clips.clear();
     b.device(a, "no such effect", &[]);
     assert!(Engine::new(&b.project, &b.media).is_err());
+}
+
+#[test]
+fn reloading_the_project_keeps_what_was_sounding() {
+    let mut project = Project::new("tail", 48_000);
+    let id = project.allocate_id();
+    let reverb = project.allocate_id();
+    let mut track = Track::new(id, "Keys", TrackKind::Instrument, [0, 0, 0]);
+    track.instrument = Some(Instrument {
+        kind: InstrumentKind::Synth,
+        params: Default::default(),
+        media: None,
+    });
+    track.inserts.push(Device {
+        id: reverb,
+        kind: EffectKind::Reverb.id().into(),
+        enabled: true,
+        params: Default::default(),
+    });
+    project.tracks.push(track);
+    let media = MediaPool::new();
+    let (controller, mut processor) = live();
+    controller.load(Engine::new(&project, &media).unwrap());
+    let mut left = [0.0f32; 512];
+    let mut right = [0.0f32; 512];
+    controller.note(id, 60, 100);
+    for _ in 0..40 {
+        processor.process(&mut left, &mut right);
+    }
+    // Let the key go: what is left is the release and the reverb tail.
+    controller.note(id, 60, 0);
+    for _ in 0..40 {
+        processor.process(&mut left, &mut right);
+    }
+    let before = left.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(before > 1e-4, "no tail to keep: {before}");
+    controller.load(Engine::new(&project, &media).unwrap());
+    processor.process(&mut left, &mut right);
+    let after = left.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(
+        after > before * 0.5,
+        "the tail was cut: {before} then {after}"
+    );
 }

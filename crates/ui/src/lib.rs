@@ -1,1 +1,40 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+//! Onda's window: the arrangement, mixer and piano roll drawn with Nodui, inside the Nodui
+//! engine's panels and dialogs, styled by the Nodalia Design Language.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::todo,
+        clippy::unreachable
+    )
+)]
+
+mod app;
+mod arrange;
+mod chrome;
+mod commands;
+mod draw;
+mod i18n;
+mod inspector;
+mod layout;
+mod mixer;
+mod overlays;
+mod prefs;
+mod roll;
+mod shared;
+mod theme;
+mod widgets;
+
+pub use app::{App, Options, Tab};
+pub use chrome::NDL_CONTROLS_POSSIBLE;
+pub use i18n::Lang;
+
+/// Whether the window should be created without the desktop's title bar.
+pub fn draws_own_frame() -> bool {
+    NDL_CONTROLS_POSSIBLE && !prefs::Prefs::load().native_controls
+}

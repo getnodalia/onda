@@ -39,6 +39,7 @@ impl Engine {
                 };
                 strip.feeds.push(Feed {
                     target: to,
+                    to: tracks.get(to).map_or(0, |t| t.id),
                     level_db: 0.0,
                     curve: None,
                     pre_fader: false,
@@ -49,6 +50,7 @@ impl Engine {
                 for send in &track.sends {
                     strip.feeds.push(Feed {
                         target: position_of(send.target),
+                        to: send.target,
                         level_db: send.level_db,
                         curve: curve(project, track, &Target::Send(send.target)),
                         pre_fader: send.pre_fader,
@@ -209,6 +211,8 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
             })
             .collect();
         slots.push(Slot {
+            device: device.id,
+            kind,
             effect,
             info,
             values,

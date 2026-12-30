@@ -1,0 +1,1153 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The window: it owns the session and the audio devices, turns widgets' actions into commands
+//! and keeps the engine in step with the project.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egui::{Context, Key, Modifiers, ViewportCommand};
+use nodalia_theme::Mode;
+use nodalia_theme::for_egui::{self, Appearance};
+use nodui_kit_egui::Host;
+use onda_engine::{Controller, live};
+use onda_io::{Output, Recorder};
+use onda_media::AudioData;
+use onda_project::{Content, Id, Project, TrackKind};
+use onda_session::{Session, newer_autosave};
+use onda_time::Tick;
+use serde_json::{Value, json};
+
+use crate::arrange::Arrange;
+use crate::commands::{ALL, Cmd};
+use crate::i18n::Lang;
+use crate::mixer::Mixer;
+use crate::prefs::{Prefs, Theme, state_dir};
+use crate::roll::{ROW, Roll};
+use crate::shared::{Action, Model, Peaks, Shared, beats};
+use crate::theme::Colors;
+
+const AUTOSAVE: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Arrange,
+    Mixer,
+}
+
+/// How the window starts.
+#[derive(Debug, Default)]
+pub struct Options {
+    pub demo: bool,
+    pub open: Option<PathBuf>,
+    pub tab: Tab,
+    /// Open the piano roll on the first clip with notes.
+    pub roll: bool,
+    /// Overrides the preference for this run.
+    pub dark: Option<bool>,
+    pub lang: Option<Lang>,
+}
+
+/// Where work with no project file is autosaved (plus `.autosave`).
+fn untitled_path() -> PathBuf {
+    state_dir().join("untitled.onda")
+}
+
+/// Something that would lose unsaved changes and waits for an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pending {
+    Quit,
+    New,
+    Demo,
+    Open(PathBuf),
+}
+
+#[derive(Debug, Default)]
+pub(crate) enum Overlay {
+    #[default]
+    None,
+    Preferences,
+    Shortcuts,
+    About,
+    Unsaved(Pending),
+    /// An autosave holds work that the project file does not.
+    Recover {
+        path: PathBuf,
+        untitled: bool,
+    },
+}
+
+struct Audio {
+    controller: Controller,
+    output: Output,
+    rate: u32,
+}
+
+struct Take {
+    recorder: Recorder,
+    track: Id,
+    start: Tick,
+}
+
+pub struct App {
+    pub(crate) session: Session,
+    pub(crate) shared: Shared,
+    arrange: Host,
+    mixer: Host,
+    roll: Host,
+    pub(crate) tab: Tab,
+    audio: Option<Audio>,
+    pub(crate) audio_error: Option<String>,
+    /// The project revision the model and the engine were last built from.
+    built: Option<u64>,
+    peaks: HashMap<Id, (Arc<AudioData>, Rc<Peaks>)>,
+    pub(crate) status: Option<(String, bool)>,
+    pub(crate) overlay: Overlay,
+    take: Option<Take>,
+    last_autosave: Instant,
+    /// The playhead while there is no audio device, in samples.
+    parked: u64,
+    meters: Vec<(Id, f32, f32)>,
+    pub(crate) prefs: Prefs,
+    lang_override: Option<Lang>,
+    dark_override: Option<bool>,
+    mode: Mode,
+    appearance_applied: Option<(Theme, Option<bool>)>,
+    pub(crate) name_edit: Option<(Id, String)>,
+    pub(crate) quitting: bool,
+    pub(crate) arrange_width: f32,
+    title: String,
+    #[cfg(target_os = "linux")]
+    global_menu: Option<nodalia_global_menu::GlobalMenu>,
+    #[cfg(target_os = "linux")]
+    global_menu_tried: bool,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App").finish_non_exhaustive()
+    }
+}
+
+fn model(project: Project, lang: Lang) -> Model {
+    Model {
+        project,
+        peaks: HashMap::new(),
+        colors: Colors::new(Mode::Light),
+        lang,
+        track: None,
+        clip: None,
+        roll: None,
+        note: None,
+        zoom: 28.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        roll_zoom: 80.0,
+        roll_x: 0.0,
+        roll_y: 60.0 * ROW,
+        mixer_x: 0.0,
+    }
+}
+
+impl App {
+    pub fn new(options: Options) -> Self {
+        let prefs = Prefs::load();
+        let lang = options.lang.or(prefs.language).unwrap_or_else(Lang::system);
+        let shared = Shared::new(model(Project::new("", Project::DEFAULT_SAMPLE_RATE), lang));
+        let mut app = Self {
+            session: Session::default(),
+            arrange: Host::new(Arrange::view(shared.clone())),
+            mixer: Host::new(Mixer::view(shared.clone())),
+            roll: Host::new(Roll::view(shared.clone())),
+            shared,
+            tab: options.tab,
+            audio: None,
+            audio_error: None,
+            built: None,
+            peaks: HashMap::new(),
+            status: None,
+            overlay: Overlay::None,
+            take: None,
+            last_autosave: Instant::now(),
+            parked: 0,
+            meters: Vec::new(),
+            prefs,
+            lang_override: options.lang,
+            dark_override: options.dark,
+            mode: Mode::Light,
+            appearance_applied: None,
+            name_edit: None,
+            quitting: false,
+            arrange_width: 800.0,
+            title: String::new(),
+            #[cfg(target_os = "linux")]
+            global_menu: None,
+            #[cfg(target_os = "linux")]
+            global_menu_tried: false,
+        };
+        if options.demo {
+            app.execute("file.demo", &json!({}));
+        }
+        if let Some(path) = &options.open {
+            app.open(path.clone());
+        }
+        // Work autosaved before it was ever saved to a file.
+        let untitled = untitled_path();
+        if matches!(app.overlay, Overlay::None) && newer_autosave(&untitled) {
+            app.overlay = Overlay::Recover {
+                path: untitled,
+                untitled: true,
+            };
+        }
+        app.sync();
+        if options.roll {
+            let first = app
+                .session
+                .project()
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
+                .find(|(_, c)| matches!(&c.content, Content::Midi(m) if !m.notes.is_empty()))
+                .map(|(t, c)| (t, c.id));
+            if let Some((track, clip)) = first {
+                app.select(Some(track), Some(clip));
+                app.open_roll(clip);
+            }
+        }
+        app
+    }
+
+    pub(crate) fn lang(&self) -> Lang {
+        self.shared.model.borrow().lang
+    }
+
+    /// Use the preferences' language, unless the command line chose one.
+    pub(crate) fn apply_language(&mut self) {
+        let lang = self
+            .lang_override
+            .or(self.prefs.language)
+            .unwrap_or_else(Lang::system);
+        self.shared.model.borrow_mut().lang = lang;
+        self.shared.changed();
+    }
+
+    pub(crate) fn save_prefs(&mut self) {
+        self.lang_override = None;
+        self.dark_override = None;
+        if let Err(e) = self.prefs.save() {
+            self.fail(e.to_string());
+        }
+        self.apply_language();
+    }
+
+    pub(crate) fn info(&mut self, text: impl Into<String>) {
+        self.status = Some((text.into(), false));
+    }
+
+    pub(crate) fn fail(&mut self, text: impl Into<String>) {
+        self.status = Some((text.into(), true));
+    }
+
+    /// Run a session command, reporting an error to the status bar.
+    pub(crate) fn execute(&mut self, id: &str, params: &Value) -> Option<Value> {
+        if id.starts_with("file.") && id != "file.save" && id != "file.export" {
+            self.stop_recording();
+        }
+        match self.session.execute(id, params) {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.fail(e.0);
+                None
+            }
+        }
+    }
+
+    /// The project changed: rebuild what draws and plays it.
+    fn sync(&mut self) {
+        let revision = self.session.revision();
+        if self.built == Some(revision) {
+            return;
+        }
+        self.built = Some(revision);
+        let project = self.session.project().clone();
+        let media = self.session.media();
+        self.peaks
+            .retain(|id, (audio, _)| media.get(id).is_some_and(|a| Arc::ptr_eq(a, audio)));
+        for (id, audio) in media {
+            self.peaks
+                .entry(*id)
+                .or_insert_with(|| (audio.clone(), Rc::new(Peaks::new(audio))));
+        }
+        {
+            let mut m = self.shared.model.borrow_mut();
+            m.peaks = self
+                .peaks
+                .iter()
+                .map(|(id, p)| (*id, p.1.clone()))
+                .collect();
+            if m.track
+                .is_some_and(|id| id != project.master.id && project.track(id).is_none())
+            {
+                m.track = None;
+            }
+            if m.clip.is_some_and(|id| project.clip(id).is_none()) {
+                m.clip = None;
+            }
+            if m.roll.is_some_and(|id| project.clip(id).is_none()) {
+                m.roll = None;
+            }
+            m.project = project;
+        }
+        self.shared.changed();
+        self.load_engine();
+    }
+
+    fn load_engine(&mut self) {
+        let rate = self.session.project().sample_rate;
+        if self.audio.as_ref().is_some_and(|a| a.rate != rate) {
+            self.audio = None;
+        }
+        let engine = match self.session.engine() {
+            Ok(engine) => engine,
+            Err(e) => {
+                self.fail(e.0);
+                return;
+            }
+        };
+        if let Some(audio) = &self.audio {
+            audio.controller.load(engine);
+            audio.controller.set_loop(self.loop_samples());
+        }
+    }
+
+    fn loop_samples(&self) -> Option<(u64, u64)> {
+        let p = self.session.project();
+        p.loop_region.filter(|r| r.enabled).map(|r| {
+            (
+                p.tempo.sample_at(r.start, p.sample_rate),
+                p.tempo.sample_at(r.end, p.sample_rate),
+            )
+        })
+    }
+
+    /// Open the audio output, once something needs to be heard.
+    fn start_audio(&mut self) -> bool {
+        if self.audio.as_ref().is_some_and(|a| !a.output.failed()) {
+            return true;
+        }
+        self.audio = None;
+        let rate = self.session.project().sample_rate;
+        let (controller, processor) = live();
+        match Output::start(processor, rate) {
+            Ok(output) => {
+                if let Ok(engine) = self.session.engine() {
+                    controller.load(engine);
+                }
+                controller.set_loop(self.loop_samples());
+                controller.seek(self.parked);
+                self.audio = Some(Audio {
+                    controller,
+                    output,
+                    rate,
+                });
+                self.audio_error = None;
+                true
+            }
+            Err(e) => {
+                self.audio_error = Some(e.0.clone());
+                self.fail(e.0);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn device(&self) -> Option<&str> {
+        self.audio.as_ref().map(|a| a.output.device.as_str())
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.controller.playing())
+    }
+
+    pub(crate) fn recording(&self) -> bool {
+        self.take.is_some()
+    }
+
+    /// The playhead in samples.
+    pub(crate) fn position(&self) -> u64 {
+        self.audio
+            .as_ref()
+            .map_or(self.parked, |a| a.controller.position())
+    }
+
+    pub(crate) fn position_tick(&self) -> Tick {
+        let p = self.session.project();
+        p.tempo.tick_at(self.position(), p.sample_rate)
+    }
+
+    fn seek(&mut self, tick: Tick) {
+        let p = self.session.project();
+        let sample = p.tempo.sample_at(tick, p.sample_rate);
+        self.parked = sample;
+        if let Some(audio) = &self.audio {
+            audio.controller.seek(sample);
+        }
+    }
+
+    fn play_pause(&mut self) {
+        if self.playing() {
+            if let Some(audio) = &self.audio {
+                audio.controller.stop();
+                self.parked = audio.controller.position();
+            }
+            self.stop_recording();
+        } else if self.start_audio()
+            && let Some(audio) = &self.audio
+        {
+            audio.controller.play();
+        }
+    }
+
+    fn stop(&mut self) {
+        if self.playing() {
+            self.play_pause();
+        } else {
+            self.stop_recording();
+            self.seek(0);
+        }
+    }
+
+    fn record(&mut self) {
+        if self.take.is_some() {
+            self.play_pause();
+            self.stop_recording();
+            return;
+        }
+        let lang = self.lang();
+        let project = self.session.project();
+        let selected = self.shared.model.borrow().track;
+        let armed = project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio && t.arm)
+            .min_by_key(|t| Some(t.id) != selected)
+            .map(|t| t.id);
+        let Some(track) = armed else {
+            self.fail(lang.tr("Arm an audio track before recording."));
+            return;
+        };
+        let rate = project.sample_rate;
+        let recorder = match Recorder::start(rate) {
+            Ok(recorder) => recorder,
+            Err(e) => {
+                self.fail(e.0);
+                return;
+            }
+        };
+        let start = self.position_tick();
+        self.take = Some(Take {
+            recorder,
+            track,
+            start,
+        });
+        if !self.playing()
+            && self.start_audio()
+            && let Some(audio) = &self.audio
+        {
+            audio.controller.play();
+        }
+        self.info(lang.tr("Recording…"));
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(take) = self.take.take() else {
+            return;
+        };
+        let lost = take.recorder.lost();
+        let audio = take.recorder.finish();
+        if audio.frames() == 0 {
+            return;
+        }
+        let lang = self.lang();
+        let number = self.session.project().media.len() + 1;
+        let name = format!("{} {number}", lang.tr("Take"));
+        match self
+            .session
+            .add_audio(&name, audio, Some(take.track), take.start)
+        {
+            Ok(_) if lost > 0 => self.fail(format!(
+                "{} ({lost})",
+                lang.tr("The take has gaps: the computer could not keep up.")
+            )),
+            Ok(_) => self.info(name),
+            Err(e) => self.fail(e.0),
+        }
+    }
+
+    pub(crate) fn select(&mut self, track: Option<Id>, clip: Option<Id>) {
+        let mut m = self.shared.model.borrow_mut();
+        m.track = track;
+        m.clip = clip;
+        drop(m);
+        self.shared.changed();
+    }
+
+    fn open_roll(&mut self, clip: Id) {
+        let mut m = self.shared.model.borrow_mut();
+        let Some(c) = m.project.clip(clip) else {
+            return;
+        };
+        let Content::Midi(midi) = &c.content else {
+            return;
+        };
+        // Show the notes in the middle of the view.
+        let (low, high) = midi
+            .notes
+            .iter()
+            .fold((127u8, 0u8), |(l, h), n| (l.min(n.pitch), h.max(n.pitch)));
+        let middle = if low > high {
+            60.0
+        } else {
+            f32::from(low) * 0.5 + f32::from(high) * 0.5
+        };
+        m.roll = Some(clip);
+        m.note = None;
+        m.roll_x = 0.0;
+        m.roll_y = ((127.0 - middle) * ROW - 100.0).max(0.0);
+        drop(m);
+        self.shared.changed();
+    }
+
+    /// Carry out what the widgets asked for.
+    fn apply(&mut self) {
+        let actions = std::mem::take(&mut *self.shared.actions.borrow_mut());
+        for action in actions {
+            match action {
+                Action::Run(id, params) => {
+                    let Some(out) = self.execute(id, &params) else {
+                        continue;
+                    };
+                    let track = out.get("track").and_then(Value::as_u64);
+                    let clip = out.get("clip").and_then(Value::as_u64);
+                    self.sync();
+                    match id {
+                        "track.add" => self.select(track, None),
+                        "clip.add_midi" => {
+                            if let Some(clip) = clip {
+                                let owner = self.session.project().clip_owner(clip);
+                                self.select(owner, Some(clip));
+                                self.open_roll(clip);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Action::BeginGesture => self.session.begin_gesture(),
+                Action::EndGesture => self.session.end_gesture(),
+                Action::Select { track, clip } => self.select(track, clip),
+                Action::Seek(tick) => self.seek(tick),
+                Action::OpenRoll(clip) => self.open_roll(clip),
+                Action::Audition {
+                    track,
+                    pitch,
+                    velocity,
+                } => {
+                    if velocity > 0 {
+                        self.sync();
+                        self.start_audio();
+                    }
+                    if let Some(audio) = &self.audio {
+                        audio.controller.note(track, pitch, velocity);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The person chose not to keep unsaved changes.
+    pub(crate) fn discard_autosave(&mut self) {
+        if let Err(e) = self.session.discard_autosave() {
+            self.fail(e.0);
+        }
+    }
+
+    fn has_changes(&self) -> bool {
+        self.session.dirty()
+    }
+
+    /// Do `what`, first asking about unsaved changes.
+    pub(crate) fn guarded(&mut self, ctx: &Context, what: Pending) {
+        if self.has_changes() {
+            self.overlay = Overlay::Unsaved(what);
+        } else {
+            self.proceed(ctx, what);
+        }
+    }
+
+    pub(crate) fn proceed(&mut self, ctx: &Context, what: Pending) {
+        match what {
+            Pending::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Pending::New => self.replace("file.new", &json!({})),
+            Pending::Demo => self.replace("file.demo", &json!({})),
+            Pending::Open(path) => self.open(path),
+        }
+    }
+
+    /// Put another project in the window.
+    fn replace(&mut self, id: &str, params: &Value) {
+        if self.playing() {
+            self.play_pause();
+        }
+        if self.execute(id, params).is_none() {
+            return;
+        }
+        {
+            let mut m = self.shared.model.borrow_mut();
+            m.track = None;
+            m.clip = None;
+            m.roll = None;
+            m.scroll_x = 0.0;
+            m.scroll_y = 0.0;
+            m.mixer_x = 0.0;
+        }
+        self.parked = 0;
+        self.built = None;
+        self.audio = None;
+        self.peaks.clear();
+        self.name_edit = None;
+        self.sync();
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        let params = json!({ "path": path.to_string_lossy() });
+        if self.load(&params) && newer_autosave(&path) {
+            self.overlay = Overlay::Recover {
+                path,
+                untitled: false,
+            };
+        }
+    }
+
+    /// Bring back what the autosave of `path` holds.
+    pub(crate) fn recover(&mut self, path: &Path, untitled: bool) {
+        let params =
+            json!({ "path": path.to_string_lossy(), "recover": true, "untitled": untitled });
+        self.load(&params);
+    }
+
+    /// Run `file.open` and show what it opened.
+    fn load(&mut self, params: &Value) -> bool {
+        let mut warnings = Vec::new();
+        let before = self.built;
+        self.status = None;
+        if self.playing() {
+            self.play_pause();
+        }
+        let Some(out) = self.execute("file.open", params) else {
+            self.built = before;
+            return false;
+        };
+        if let Some(list) = out.get("warnings").and_then(Value::as_array) {
+            warnings.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        self.parked = 0;
+        self.built = None;
+        self.audio = None;
+        self.peaks.clear();
+        self.name_edit = None;
+        {
+            let mut m = self.shared.model.borrow_mut();
+            m.track = None;
+            m.clip = None;
+            m.roll = None;
+            m.scroll_x = 0.0;
+            m.scroll_y = 0.0;
+        }
+        self.sync();
+        // The newer autosave is offered in its own dialog.
+        warnings.retain(|w| !w.starts_with("there is a newer autosave"));
+        if !warnings.is_empty() {
+            self.fail(warnings.join(" · "));
+        }
+        true
+    }
+
+    pub(crate) fn save(&mut self, ask: bool) -> bool {
+        let path = if ask || self.session.path().is_none() {
+            let lang = self.lang();
+            let name = format!("{}.onda", self.project_name());
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(lang.tr("Save project"))
+                .add_filter("Onda", &["onda"])
+                .set_file_name(name)
+                .save_file()
+            else {
+                return false;
+            };
+            Some(path)
+        } else {
+            None
+        };
+        let params = path.map_or_else(|| json!({}), |p| json!({ "path": p.to_string_lossy() }));
+        let saved = self.execute("file.save", &params).is_some();
+        if saved {
+            let text = self.lang().tr("Saved.");
+            self.info(text);
+        }
+        saved
+    }
+
+    pub(crate) fn run_cmd(&mut self, ctx: &Context, cmd: Cmd) {
+        let lang = self.lang();
+        let playhead = beats(self.position_tick());
+        let (track, clip, note, roll) = {
+            let m = self.shared.model.borrow();
+            (m.track, m.clip, m.note, m.roll)
+        };
+        match cmd {
+            Cmd::New => self.guarded(ctx, Pending::New),
+            Cmd::Demo => self.guarded(ctx, Pending::Demo),
+            Cmd::Open => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Open project"))
+                    .add_filter("Onda", &["onda"])
+                    .pick_file()
+                {
+                    self.guarded(ctx, Pending::Open(path));
+                }
+            }
+            Cmd::Save => {
+                self.save(false);
+            }
+            Cmd::SaveAs => {
+                self.save(true);
+            }
+            Cmd::ImportAudio => {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Import audio"))
+                    .add_filter(lang.tr("Audio files"), &["wav", "aif", "aiff", "flac"])
+                    .pick_files()
+                {
+                    let mut at = playhead;
+                    for path in paths {
+                        let params = json!({ "path": path.to_string_lossy(), "at": at });
+                        if self.execute("media.import", &params).is_none() {
+                            break;
+                        }
+                        at = playhead;
+                    }
+                }
+            }
+            Cmd::ImportMidi => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Import MIDI"))
+                    .add_filter("MIDI", &["mid", "midi"])
+                    .pick_file()
+                {
+                    let params = json!({ "path": path.to_string_lossy(), "at": playhead });
+                    self.execute("midi.import", &params);
+                }
+            }
+            Cmd::Export => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Export mix"))
+                    .add_filter("WAV", &["wav"])
+                    .add_filter("AIFF", &["aiff"])
+                    .add_filter("FLAC", &["flac"])
+                    .set_file_name(format!("{}.wav", self.project_name()))
+                    .save_file()
+                    && let Some(out) =
+                        self.execute("file.export", &json!({ "path": path.to_string_lossy() }))
+                {
+                    let peak = out
+                        .get("sample_peak_dbfs")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    let clipped = out.get("clipped").and_then(Value::as_bool).unwrap_or(false);
+                    let text = format!("{} ({peak:.1} dBFS)", lang.tr("Exported."));
+                    if clipped {
+                        self.fail(format!("{text} {}", lang.tr("The mix clips.")));
+                    } else {
+                        self.info(text);
+                    }
+                }
+            }
+            Cmd::ExportMidi => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Export MIDI"))
+                    .add_filter("MIDI", &["mid"])
+                    .set_file_name(format!("{}.mid", self.project_name()))
+                    .save_file()
+                {
+                    let params = json!({ "path": path.to_string_lossy() });
+                    if self.execute("midi.export", &params).is_some() {
+                        self.info(lang.tr("Exported."));
+                    }
+                }
+            }
+            Cmd::Loudness => {
+                if let Some(out) = self.execute("analyze.loudness", &json!({})) {
+                    let value = |k: &str| {
+                        out.get(k)
+                            .and_then(Value::as_f64)
+                            .map_or_else(|| "-".to_owned(), |v| format!("{v:.1}"))
+                    };
+                    self.info(format!(
+                        "{}: {} LUFS · LRA {} LU · {} {} dBTP",
+                        lang.tr("Loudness"),
+                        value("integrated_lufs"),
+                        value("range_lu"),
+                        lang.tr("true peak"),
+                        value("true_peak_dbtp"),
+                    ));
+                }
+            }
+            Cmd::Preferences => self.overlay = Overlay::Preferences,
+            Cmd::Shortcuts => self.overlay = Overlay::Shortcuts,
+            Cmd::About => self.overlay = Overlay::About,
+            Cmd::Quit => self.guarded(ctx, Pending::Quit),
+            Cmd::Undo => {
+                self.execute("edit.undo", &json!({}));
+            }
+            Cmd::Redo => {
+                self.execute("edit.redo", &json!({}));
+            }
+            Cmd::PlayPause => self.play_pause(),
+            Cmd::Stop => self.stop(),
+            Cmd::Record => self.record(),
+            Cmd::ToStart => self.seek(0),
+            Cmd::Loop => {
+                let project = self.session.project();
+                let region = project.loop_region.map_or_else(
+                    || {
+                        (
+                            0.0,
+                            beats(project.tempo.signature.ticks_per_bar()) * 4.0,
+                            true,
+                        )
+                    },
+                    |r| (beats(r.start), beats(r.end), !r.enabled),
+                );
+                self.execute(
+                    "loop.set",
+                    &json!({ "start": region.0, "end": region.1, "enabled": region.2 }),
+                );
+            }
+            Cmd::AddAudio => self.add_track("audio"),
+            Cmd::AddInstrument => self.add_track("instrument"),
+            Cmd::AddBus => self.add_track("bus"),
+            Cmd::Split => {
+                if let Some(clip) = clip {
+                    self.execute("clip.split", &json!({ "clip": clip, "at": playhead }));
+                }
+            }
+            Cmd::Duplicate => {
+                if let Some(clip) = clip {
+                    self.execute("clip.duplicate", &json!({ "clip": clip }));
+                }
+            }
+            Cmd::Delete => {
+                if let (Some(roll), Some((at, pitch))) = (roll, note) {
+                    self.execute(
+                        "note.remove",
+                        &json!({ "clip": roll, "at": beats(at), "pitch": pitch }),
+                    );
+                    self.shared.model.borrow_mut().note = None;
+                } else if let Some(clip) = clip {
+                    self.execute("clip.delete", &json!({ "clip": clip }));
+                } else if let Some(track) = track
+                    && track != self.session.project().master.id
+                {
+                    self.execute("track.remove", &json!({ "track": track }));
+                }
+            }
+            Cmd::ArrangeTab => {
+                self.tab = Tab::Arrange;
+                self.shared.changed();
+            }
+            Cmd::MixerTab => {
+                self.tab = if self.tab == Tab::Mixer {
+                    Tab::Arrange
+                } else {
+                    Tab::Mixer
+                };
+                self.shared.changed();
+            }
+            Cmd::ZoomIn => self.zoom(1.25),
+            Cmd::ZoomOut => self.zoom(0.8),
+        }
+        self.sync();
+    }
+
+    fn add_track(&mut self, kind: &str) {
+        if let Some(out) = self.execute("track.add", &json!({ "kind": kind })) {
+            self.sync();
+            self.select(out.get("track").and_then(Value::as_u64), None);
+        }
+    }
+
+    pub(crate) fn zoom(&mut self, factor: f32) {
+        let mut m = self.shared.model.borrow_mut();
+        m.zoom = (m.zoom * factor).clamp(4.0, 400.0);
+        drop(m);
+        self.shared.changed();
+    }
+
+    fn shortcuts(&mut self, ctx: &Context) {
+        if ctx.text_edit_focused() || !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        // Commands with more modifiers first, so Ctrl+Shift+Z is not read as Ctrl+Z.
+        let mut list: Vec<Cmd> = ALL.to_vec();
+        list.sort_by_key(|c| {
+            std::cmp::Reverse(c.shortcut().map_or(0, |s| {
+                u8::from(s.modifiers.shift) + u8::from(s.modifiers.command)
+            }))
+        });
+        for cmd in list {
+            let Some(shortcut) = cmd.shortcut() else {
+                continue;
+            };
+            if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+                self.run_cmd(ctx, cmd);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
+            self.run_cmd(ctx, Cmd::Delete);
+        }
+    }
+
+    fn theme(&mut self, ctx: &Context) {
+        let wanted = (self.prefs.theme, self.dark_override);
+        if self.appearance_applied != Some(wanted) {
+            self.appearance_applied = Some(wanted);
+            let fixed = self
+                .dark_override
+                .map(|d| if d { Mode::Dark } else { Mode::Light });
+            let fixed = fixed.or(match self.prefs.theme {
+                Theme::System => None,
+                Theme::Light => Some(Mode::Light),
+                Theme::Dark => Some(Mode::Dark),
+            });
+            match fixed {
+                Some(mode) => for_egui::apply(
+                    ctx,
+                    &Appearance {
+                        mode,
+                        ..Appearance::default()
+                    },
+                ),
+                None => for_egui::apply_system(ctx, &Appearance::default()),
+            }
+        }
+        let mode = if ctx.theme() == egui::Theme::Dark {
+            Mode::Dark
+        } else {
+            Mode::Light
+        };
+        let changed = mode != self.mode || self.built.is_none();
+        self.mode = mode;
+        if changed {
+            self.shared.model.borrow_mut().colors = Colors::new(mode);
+            self.shared.changed();
+        }
+    }
+
+    pub(crate) fn palette(&self) -> nodalia_theme::Palette {
+        *self.mode.palette()
+    }
+
+    pub(crate) fn dark_mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Playhead, meters, recording and autosave.
+    fn tick(&mut self, ctx: &Context) {
+        if let Some(take) = &mut self.take {
+            take.recorder.poll();
+        }
+        if let Some(audio) = &self.audio {
+            audio.controller.collect();
+        }
+        if self.audio.as_ref().is_some_and(|a| a.output.failed()) {
+            let lang = self.lang();
+            self.stop_recording();
+            self.audio = None;
+            self.fail(lang.tr("The audio device stopped."));
+        }
+        let p = self.session.project();
+        let position = beats(p.tempo.tick_at(self.position(), p.sample_rate));
+        if (position - self.shared.playhead.get()).abs() > 1e-9 {
+            self.shared.playhead.set(position);
+        }
+        let mut meters = Vec::new();
+        let mut moving = false;
+        if let Some(audio) = &self.audio {
+            for track in p.tracks.iter().chain(std::iter::once(&p.master)) {
+                let level = audio.controller.level(track.id);
+                let old = self.meters.iter().find(|m| m.0 == track.id);
+                // Peaks fall back over a few frames.
+                let left = level.left.max(old.map_or(0.0, |m| m.1) * 0.85);
+                let right = level.right.max(old.map_or(0.0, |m| m.2) * 0.85);
+                let (left, right) = (
+                    if left < 1e-4 { 0.0 } else { left },
+                    if right < 1e-4 { 0.0 } else { right },
+                );
+                moving |= left > 0.0 || right > 0.0;
+                meters.push((track.id, left, right));
+            }
+        }
+        if meters != self.meters {
+            self.meters.clone_from(&meters);
+            self.shared.levels.set(Rc::new(meters));
+        }
+        if self.playing() {
+            self.follow(position);
+        }
+        if self.playing() || moving || self.take.is_some() {
+            ctx.request_repaint();
+        }
+        if self.session.dirty() && self.last_autosave.elapsed() >= AUTOSAVE {
+            self.last_autosave = Instant::now();
+            self.autosave();
+        }
+        if self.session.dirty() {
+            ctx.request_repaint_after(AUTOSAVE);
+        }
+    }
+
+    pub(crate) fn autosave(&mut self) {
+        if let Err(e) = std::fs::create_dir_all(state_dir()) {
+            self.fail(e.to_string());
+            return;
+        }
+        let fallback = untitled_path();
+        if let Err(e) = self.session.autosave(&fallback) {
+            self.fail(e.0);
+        }
+    }
+
+    /// Keep the playhead in view while playing.
+    fn follow(&mut self, position: f64) {
+        let mut m = self.shared.model.borrow_mut();
+        let visible = f64::from((self.arrange_width - crate::arrange::HEADER).max(100.0) / m.zoom);
+        if position > m.scroll_x + visible * 0.95 || position < m.scroll_x {
+            m.scroll_x = (position - visible * 0.05).max(0.0);
+            drop(m);
+            self.shared.changed();
+        }
+    }
+
+    pub(crate) fn hosts(&mut self) -> (&mut Host, &mut Host, &mut Host) {
+        (&mut self.arrange, &mut self.mixer, &mut self.roll)
+    }
+
+    /// The project's name, translated while it has none of its own.
+    pub(crate) fn project_name(&self) -> String {
+        let name = &self.session.project().name;
+        if name == "Untitled" && self.session.path().is_none() {
+            self.lang().tr("Untitled").to_owned()
+        } else {
+            name.clone()
+        }
+    }
+
+    fn window_title(&mut self, ctx: &Context) {
+        let mark = if self.session.dirty() { "• " } else { "" };
+        let title = format!("{mark}{} — Onda", self.project_name());
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn global_menu(&mut self, ctx: &Context) {
+        use nodalia_global_menu::{Entry, GlobalMenu, Menu};
+        if !self.global_menu_tried {
+            self.global_menu_tried = true;
+            let lang = self.lang();
+            let menus: Vec<Menu> = crate::commands::MENUS
+                .iter()
+                .map(|(title, entries)| {
+                    Menu::new(
+                        crate::commands::menu_title(title, lang),
+                        entries
+                            .iter()
+                            .map(|e| match e {
+                                Some(c) => Entry::action(c.id(), c.label(lang)),
+                                None => Entry::Separator,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            let repaint = ctx.clone();
+            self.global_menu = GlobalMenu::start(&menus, move || repaint.request_repaint());
+        }
+        let picked = self.global_menu.as_ref().map(GlobalMenu::take);
+        for id in picked.into_iter().flatten() {
+            if let Some(cmd) = Cmd::from_id(&id) {
+                self.run_cmd(ctx, cmd);
+            }
+        }
+    }
+
+    /// One frame.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.theme(&ctx);
+        self.sync();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.has_changes() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.overlay = Overlay::Unsaved(Pending::Quit);
+        }
+        self.dropped(&ctx);
+        self.shortcuts(&ctx);
+        #[cfg(target_os = "linux")]
+        self.global_menu(&ctx);
+        self.tick(&ctx);
+        crate::layout::show(ui, self);
+        self.apply();
+        self.sync();
+        crate::overlays::show(&ctx, self);
+        self.window_title(&ctx);
+        self.sync();
+    }
+
+    /// Files dropped on the window.
+    fn dropped(&mut self, ctx: &Context) {
+        let files: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| p.is_absolute())
+                .collect()
+        });
+        for path in files {
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            let params =
+                json!({ "path": path.to_string_lossy(), "at": beats(self.position_tick()) });
+            match extension.as_str() {
+                "onda" => self.guarded(ctx, Pending::Open(path)),
+                "mid" | "midi" => {
+                    self.execute("midi.import", &params);
+                }
+                _ => {
+                    self.execute("media.import", &params);
+                }
+            }
+        }
+    }
+}

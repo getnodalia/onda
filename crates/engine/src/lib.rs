@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use onda_dsp::{Effect, ParamInfo, db_to_gain, pan_gains};
+use onda_dsp::{Effect, EffectKind, ParamInfo, db_to_gain, pan_gains};
 use onda_media::AudioData;
 use onda_project::Id;
 
@@ -97,7 +97,7 @@ impl ClipPlayer {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NoteEvent {
     pub at: u64,
     /// Zero releases the pitch.
@@ -129,6 +129,8 @@ impl Curve {
 }
 
 pub(crate) struct Slot {
+    pub device: Id,
+    pub kind: EffectKind,
     pub effect: Box<dyn Effect>,
     pub info: &'static [ParamInfo],
     pub values: Vec<f32>,
@@ -175,6 +177,8 @@ impl Lag {
 #[derive(Debug)]
 pub(crate) struct Feed {
     pub target: usize,
+    /// The id of the strip at `target`.
+    pub to: Id,
     pub level_db: f32,
     pub curve: Option<Curve>,
     pub pre_fader: bool,
@@ -373,6 +377,52 @@ impl Engine {
 
     pub fn set_loop(&mut self, region: Option<(u64, u64)>) {
         self.loop_region = region.filter(|(start, end)| end > start);
+    }
+
+    /// Take over what `old` was still sounding (echoes, reverb tails, held notes and where the
+    /// faders were), so an edit while playing is not heard as a restart. Nothing is allocated:
+    /// state is swapped, and `old` is only good to be dropped afterwards.
+    pub(crate) fn inherit(&mut self, old: &mut Engine) {
+        if old.sample_rate != self.sample_rate {
+            return;
+        }
+        for strip in &mut self.strips {
+            let Some(before) = old.strips.iter_mut().find(|s| s.id == strip.id) else {
+                continue;
+            };
+            strip.gain = before.gain;
+            if let (Some(now), Some(then)) = (&mut strip.instrument, &mut before.instrument)
+                && now.adopt(then)
+                && strip.events != before.events
+            {
+                // A sounding note may have lost its end.
+                now.release_all();
+            }
+            for slot in &mut strip.slots {
+                let same = before
+                    .slots
+                    .iter_mut()
+                    .find(|s| s.device == slot.device && s.kind == slot.kind);
+                if let Some(same) = same {
+                    core::mem::swap(&mut slot.effect, &mut same.effect);
+                    for (index, value) in slot.values.iter().enumerate() {
+                        slot.effect.set(index, *value);
+                    }
+                }
+            }
+            for feed in &mut strip.feeds {
+                let same = before
+                    .feeds
+                    .iter_mut()
+                    .find(|f| f.to == feed.to && f.main == feed.main);
+                if let Some(same) = same {
+                    feed.gain = same.gain;
+                    if same.lag.buffer.len() == feed.lag.buffer.len() {
+                        core::mem::swap(&mut feed.lag, &mut same.lag);
+                    }
+                }
+            }
+        }
     }
 
     /// Play or silence a note on a track's instrument, for auditioning.
