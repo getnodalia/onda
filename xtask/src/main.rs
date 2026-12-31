@@ -31,6 +31,9 @@ const LAYERS: &[(&str, &[&str])] = &[
     ),
     ("onda-io", &["onda-media", "onda-engine"]),
     ("onda-assistant", &["onda-session"]),
+    ("onda-plugins", &[]),
+    ("onda-clap", &[]),
+    ("onda-plugin-host", &["onda-clap", "onda-plugins"]),
     (
         "onda-ui",
         &[
@@ -56,6 +59,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "onda-engine",
             "onda-session",
             "onda-assistant",
+            "onda-plugins",
         ],
     ),
     ("xtask", &[]),

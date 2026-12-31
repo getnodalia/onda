@@ -2791,6 +2791,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "onda-clap"
+version = "0.1.0-dev"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "onda-cli"
 version = "0.1.0-dev"
 dependencies = [
@@ -2799,6 +2806,7 @@ dependencies = [
  "onda-dsp",
  "onda-engine",
  "onda-media",
+ "onda-plugins",
  "onda-project",
  "onda-session",
  "onda-time",
@@ -2837,6 +2845,23 @@ name = "onda-notation"
 version = "0.1.0-dev"
 dependencies = [
  "onda-time",
+]
+
+[[package]]
+name = "onda-plugin-host"
+version = "0.1.0-dev"
+dependencies = [
+ "onda-clap",
+ "onda-plugins",
+ "serde_json",
+]
+
+[[package]]
+name = "onda-plugins"
+version = "0.1.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
