@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use onda_dsp::{MAX_SEMITONES, MAX_STRETCH, MIN_STRETCH, pitch_shift, stretch};
-use onda_engine::{RenderOptions, render};
+use onda_engine::RenderOptions;
 use onda_media::{AudioData, FileFormat, MAX_SAMPLES, SampleFormat};
 use onda_project::{AudioClip, Content, Id, MediaRef, TrackKind, limits};
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ pub(crate) fn transpose(session: &mut Session, p: &Params) -> Result<Value, Comm
 
 /// One file per audio and instrument track, each with its sends, buses and the master, all the
 /// same length so they line up.
-pub(crate) fn stems(session: &Session, p: &Params) -> Result<Value, CommandError> {
+pub(crate) fn stems(session: &mut Session, p: &Params) -> Result<Value, CommandError> {
     let folder = Path::new(p.str("path")?);
     let (format, extension) = match p.opt_str("format")? {
         None | Some("wav") => (FileFormat::Wav, "wav"),
@@ -153,8 +153,8 @@ pub(crate) fn stems(session: &Session, p: &Params) -> Result<Value, CommandError
         Some("aiff") => (FileFormat::Aiff, "aiff"),
         Some(other) => return err(format!("no format {other:?}: wav, flac or aiff")),
     };
-    let project = session.project();
-    let end = render(project, session.media(), RenderOptions::default())?.frames() as u64;
+    let project = session.project().clone();
+    let end = session.mix(&project, RenderOptions::default())?.frames() as u64;
     if end == 0 {
         return err("there is nothing to export");
     }
@@ -174,9 +174,8 @@ pub(crate) fn stems(session: &Session, p: &Params) -> Result<Value, CommandError
         for track in &mut solo.tracks {
             track.solo = track.id == id;
         }
-        let audio = render(
+        let audio = session.mix(
             &solo,
-            session.media(),
             RenderOptions {
                 start: 0,
                 end: Some(end),

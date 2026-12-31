@@ -2,9 +2,11 @@
 //! What of a track can be automated, with the range of each control. The app draws lanes from this
 //! and `automation.targets` lists it.
 
+use std::borrow::Cow;
+
 use onda_dsp::{EffectKind, ParamInfo, ParamScale};
-use onda_engine::instrument_params;
-use onda_project::{Id, Project, SILENT_DB, Target, Track, TrackKind, limits};
+use onda_engine::{Externals, instrument_params};
+use onda_project::{Device, Id, Project, SILENT_DB, Target, Track, TrackKind, limits};
 
 /// What a control belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +14,8 @@ pub enum Owner {
     Track,
     Send(Id),
     Effect(Id, EffectKind),
+    /// A third-party plug-in, by its device.
+    Plugin(Id),
     Instrument,
 }
 
@@ -21,8 +25,8 @@ pub struct LaneInfo {
     pub target: Target,
     pub owner: Owner,
     /// The parameter's id, such as `cutoff_hz`, and its English name.
-    pub param: &'static str,
-    pub name: &'static str,
+    pub param: Cow<'static, str>,
+    pub name: Cow<'static, str>,
     pub unit: &'static str,
     pub min: f32,
     pub max: f32,
@@ -95,8 +99,8 @@ fn mix(target: Target, param: &'static str, name: &'static str, value: f32) -> L
         silence: unit == "dB",
         target,
         owner,
-        param,
-        name,
+        param: param.into(),
+        name: name.into(),
         unit,
         min,
         max,
@@ -109,8 +113,8 @@ fn parameter(target: Target, owner: Owner, info: &ParamInfo, value: Option<f32>)
     LaneInfo {
         target,
         owner,
-        param: info.id,
-        name: info.name,
+        param: info.id.into(),
+        name: info.name.into(),
         unit: info.unit,
         min: info.min,
         max: info.max,
@@ -121,8 +125,9 @@ fn parameter(target: Target, owner: Owner, info: &ParamInfo, value: Option<f32>)
 }
 
 /// Every control of a track, in the order a person looks for them. `surround` adds the controls
-/// that only mean something in a surround mix and drops panning from buses.
-fn all(track: &Track, surround: bool) -> Vec<LaneInfo> {
+/// that only mean something in a surround mix and drops panning from buses. The controls of
+/// plug-ins that are not installed cannot be listed.
+fn all(track: &Track, surround: bool, plugins: Option<&dyn Externals>) -> Vec<LaneInfo> {
     let places = matches!(track.kind, TrackKind::Audio | TrackKind::Instrument);
     let mut out = vec![mix(Target::Volume, "volume", "Volume", track.volume_db)];
     if !surround || places {
@@ -155,6 +160,7 @@ fn all(track: &Track, surround: bool) -> Vec<LaneInfo> {
     }
     for device in &track.inserts {
         let Some(kind) = EffectKind::from_id(&device.kind) else {
+            plugin(device, plugins, &mut out);
             continue;
         };
         for info in kind.params() {
@@ -172,6 +178,34 @@ fn all(track: &Track, surround: bool) -> Vec<LaneInfo> {
     out
 }
 
+fn plugin(device: &Device, plugins: Option<&dyn Externals>, out: &mut Vec<LaneInfo>) {
+    let Some(found) = plugins.and_then(|p| p.describe(&device.kind)) else {
+        return;
+    };
+    for param in found.params {
+        let value = device.params.get(&param.id).copied();
+        out.push(LaneInfo {
+            target: Target::Param {
+                device: device.id,
+                param: param.id.clone(),
+            },
+            owner: Owner::Plugin(device.id),
+            param: param.id.clone().into(),
+            name: param.name.clone().into(),
+            unit: "",
+            min: param.min,
+            max: param.max,
+            value: param.clamp(value.unwrap_or(param.default)),
+            scale: if param.stepped && param.min == 0.0 && param.max == 1.0 {
+                ParamScale::Toggle
+            } else {
+                ParamScale::Linear
+            },
+            silence: false,
+        });
+    }
+}
+
 fn track(project: &Project, id: Id) -> Option<&Track> {
     project
         .tracks
@@ -181,17 +215,22 @@ fn track(project: &Project, id: Id) -> Option<&Track> {
 }
 
 /// The controls of a track that can be automated in this project.
-pub fn lanes(project: &Project, id: Id) -> Vec<LaneInfo> {
-    track(project, id).map_or_else(Vec::new, |t| all(t, project.layout.is_surround()))
+pub fn lanes(project: &Project, id: Id, plugins: Option<&dyn Externals>) -> Vec<LaneInfo> {
+    track(project, id).map_or_else(Vec::new, |t| all(t, project.layout.is_surround(), plugins))
 }
 
 /// One control of a track, if the track has it. Surround controls exist in a stereo project too,
 /// so a mix can be prepared before the format is chosen.
-pub fn lane(project: &Project, id: Id, target: &Target) -> Option<LaneInfo> {
+pub fn lane(
+    project: &Project,
+    id: Id,
+    target: &Target,
+    plugins: Option<&dyn Externals>,
+) -> Option<LaneInfo> {
     let track = track(project, id)?;
-    all(track, true)
+    all(track, true, plugins)
         .into_iter()
-        .chain(all(track, false))
+        .chain(all(track, false, plugins))
         .find(|l| l.target == *target)
 }
 
@@ -206,15 +245,19 @@ mod tests {
         let mut track = Track::new(id, "Synth", TrackKind::Instrument, onda_project::PALETTE[0]);
         track.instrument = Some(onda_project::Instrument::default());
         p.tracks.push(track);
-        let cutoff = lane(&p, id, &Target::Instrument("cutoff_hz".into())).unwrap();
+        let cutoff = lane(&p, id, &Target::Instrument("cutoff_hz".into()), None).unwrap();
         for value in [40.0, 440.0, 20_000.0] {
             let back = cutoff.value_at(cutoff.position(value));
             assert!((back - value).abs() < value * 1e-3, "{value} {back}");
         }
         assert_eq!(cutoff.position(f32::NAN), 0.0);
         assert_eq!(cutoff.value_at(f32::INFINITY), 40.0);
-        assert!(lanes(&p, id).iter().all(|l| l.target != Target::Front));
-        assert!(lane(&p, id, &Target::Front).is_some());
-        assert!(lane(&p, id, &Target::Instrument("nothing".into())).is_none());
+        assert!(
+            lanes(&p, id, None)
+                .iter()
+                .all(|l| l.target != Target::Front)
+        );
+        assert!(lane(&p, id, &Target::Front, None).is_some());
+        assert!(lane(&p, id, &Target::Instrument("nothing".into()), None).is_none());
     }
 }

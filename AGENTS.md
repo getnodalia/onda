@@ -29,7 +29,7 @@ features are never described as existing.
 | `crates/session` | Commands, undo, save, autosave and import. The app and the CLI edit only through it |
 | `crates/assistant` | What the in-app assistant and MCP can do: the session's commands, without files or history |
 | `crates/clap` | The CLAP ABI and a safe host wrapper. The only crate with `unsafe`; only the plug-in host loads it |
-| `crates/plugins` | Finds plug-in files and asks the host process about them |
+| `crates/plugins` | Finds plug-in files, and runs them as the engine's effects through the host process |
 | `apps/onda-plugin-host` | The separate process that loads third-party plug-ins |
 | `crates/io` | The sound card, through `cpal`. The only crate that knows a device exists |
 | `crates/ui` | The egui interface with Nodui's core for the timeline, mixer and piano roll |

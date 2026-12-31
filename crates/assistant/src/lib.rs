@@ -36,7 +36,8 @@ const READS: [(&str, &str, &str, Option<&str>); 5] = [
     ),
     (
         "list_sounds",
-        "Every effect and instrument, with its settings and their ranges. Read it before setting one.",
+        "Every effect and instrument, with its settings and their ranges, and the installed plug-ins. \
+         Name a plug-in in `plugin` to read its settings. Read it before setting one.",
         "project.catalog",
         None,
     ),
@@ -175,6 +176,10 @@ impl Host for Desk<'_> {
                     "type": "object",
                     "properties": { key: { "type": "integer" } },
                     "required": [key],
+                }),
+                None if name == "list_sounds" => json!({
+                    "type": "object",
+                    "properties": { "plugin": { "type": "string" } },
                 }),
                 None => json!({ "type": "object", "properties": {} }),
             };

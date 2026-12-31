@@ -902,3 +902,167 @@ fn the_history_counts_changes_past_the_ones_it_keeps() {
     }
     assert_eq!(s.undo_depth(), start + 250);
 }
+
+/// A plug-in that multiplies by its "Gain", and one that plays notes.
+#[derive(Default)]
+struct FakePlugins {
+    gain: Vec<onda_engine::ExternalParam>,
+}
+
+struct Multiply(f32);
+
+impl onda_dsp::Effect for Multiply {
+    fn set(&mut self, _: usize, value: f32) {
+        self.0 = value;
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        left.iter_mut()
+            .chain(right.iter_mut())
+            .for_each(|x| *x *= self.0);
+    }
+
+    fn reset(&mut self) {}
+}
+
+impl onda_engine::Externals for FakePlugins {
+    fn describe(&self, kind: &str) -> Option<onda_engine::Description<'_>> {
+        let (name, instrument) = match kind {
+            "clap:test.gain" => ("Test Gain", false),
+            "clap:test.synth" => ("Test Synth", true),
+            _ => return None,
+        };
+        Some(onda_engine::Description {
+            name,
+            params: &self.gain,
+            instrument,
+        })
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        vec!["clap:test.gain".into(), "clap:test.synth".into()]
+    }
+
+    fn open(
+        &mut self,
+        device: &onda_project::Device,
+        _sample_rate: u32,
+        groups: usize,
+    ) -> Result<Vec<Box<dyn onda_dsp::Effect>>, String> {
+        let value = device.params.get("7").copied().unwrap_or(1.0);
+        Ok((0..groups)
+            .map(|_| Box::new(Multiply(value)) as Box<dyn onda_dsp::Effect>)
+            .collect())
+    }
+}
+
+fn with_fake_plugins() -> Session {
+    let mut s = Session::default();
+    s.set_plugins(Box::new(FakePlugins {
+        gain: vec![onda_engine::ExternalParam {
+            id: "7".into(),
+            name: "Gain".into(),
+            min: 0.0,
+            max: 2.0,
+            default: 1.0,
+            stepped: false,
+        }],
+    }));
+    // Another project in the session keeps the plug-ins.
+    run(&mut s, "file.demo", json!({}));
+    s
+}
+
+#[test]
+fn a_plugin_is_added_set_automated_and_heard() {
+    let folder = Folder::new("plugin");
+    let mut s = with_fake_plugins();
+    let dry = run(&mut s, "analyze.loudness", json!({}));
+    let added = run(
+        &mut s,
+        "device.add",
+        json!({ "track": 0, "kind": "clap:test.gain" }),
+    );
+    let device = added["device"].as_u64().unwrap();
+    // By name, and held inside the plug-in's range.
+    run(
+        &mut s,
+        "device.set",
+        json!({ "device": device, "param": "Gain", "value": -3.0 }),
+    );
+    let master = s.project().track(0).unwrap();
+    assert_eq!(master.device(device).unwrap().params.get("7"), Some(&0.0));
+    run(
+        &mut s,
+        "device.set",
+        json!({ "device": device, "param": "7", "value": 0.5 }),
+    );
+    let wet = run(&mut s, "analyze.loudness", json!({}));
+    let fall =
+        dry["sample_peak_dbfs"].as_f64().unwrap() - wet["sample_peak_dbfs"].as_f64().unwrap();
+    assert!((fall - 6.02).abs() < 0.05, "{fall}");
+
+    let targets = run(&mut s, "automation.targets", json!({ "track": 0 }));
+    let lane = targets
+        .as_array()
+        .or_else(|| targets["targets"].as_array())
+        .unwrap()
+        .iter()
+        .find(|t| t["effect"] == "clap:test.gain")
+        .unwrap()
+        .clone();
+    assert_eq!(lane["max"], 2.0);
+    run(
+        &mut s,
+        "automation.set",
+        json!({ "track": 0, "target": lane["target"], "at": 0, "value": 9.0 }),
+    );
+    let catalog = run(&mut s, "project.catalog", json!({}));
+    assert_eq!(catalog["plugins"][0]["name"], "Test Gain");
+    // Settings are listed for one plug-in at a time: there can be hundreds.
+    assert!(catalog["plugins"][0]["params"].is_null());
+    let one = run(
+        &mut s,
+        "project.catalog",
+        json!({ "plugin": "clap:test.gain" }),
+    );
+    assert_eq!(one["params"][0]["name"], "Gain");
+
+    // A computer without the plug-in opens the project, keeps the device and says it cannot mix.
+    let path = folder.file("p.ond");
+    run(&mut s, "file.save", json!({ "path": path }));
+    let mut bare = Session::default();
+    run(&mut bare, "file.open", json!({ "path": path }));
+    assert!(bare.project().track(0).unwrap().device(device).is_some());
+    let refused = bare.execute("analyze.loudness", &json!({})).unwrap_err();
+    assert!(refused.0.contains("clap:test.gain"), "{refused}");
+    let catalog = run(&mut bare, "project.catalog", json!({}));
+    assert_eq!(catalog["plugins"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn a_plugin_that_cannot_be_used_is_refused() {
+    let mut s = with_fake_plugins();
+    let before = content(&s);
+    for kind in ["clap:test.synth", "clap:test.missing", "clap:"] {
+        assert!(
+            s.execute("device.add", &json!({ "track": 0, "kind": kind }))
+                .is_err(),
+            "{kind}"
+        );
+    }
+    assert_eq!(content(&s), before);
+    let device = run(
+        &mut s,
+        "device.add",
+        json!({ "track": 0, "kind": "clap:test.gain" }),
+    )["device"]
+        .clone();
+    assert!(
+        s.execute(
+            "device.set",
+            &json!({ "device": device, "param": "nope", "value": 1.0 })
+        )
+        .is_err()
+    );
+}

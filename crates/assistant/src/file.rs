@@ -34,6 +34,11 @@ impl FileDesk {
         Ok((Self { session }, warnings))
     }
 
+    /// The session being worked on, for giving it what only the program knows.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     fn save(&mut self) -> Result<(), String> {
         if self.session.dirty() {
             self.session

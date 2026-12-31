@@ -3,19 +3,32 @@
 
 use std::collections::HashSet;
 
-use onda_dsp::{EffectKind, ParamInfo, ParamScale, create};
-use onda_project::{Content, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind};
+use onda_dsp::{Effect, EffectKind, ParamInfo, ParamScale, create};
+use onda_project::{
+    Content, Device, Id, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind, is_external,
+};
 
 use crate::{
-    CHUNK, ClipPlayer, Curve, Engine, EngineError, Feed, Lag, Level, MediaPool, NoteEvent, Slot,
-    Strip, groups,
+    CHUNK, ClipPlayer, Curve, Engine, EngineError, Externals, Feed, Lag, Level, MediaPool,
+    NoteEvent, Slot, SlotKind, Strip, groups,
     instruments::{Instrument, instrument_params},
     surround::{Panner, Position},
 };
 
 impl Engine {
     /// Compile `project`. Every audio clip's media must be in `media`, at the project's rate.
+    /// Plug-ins are left out; see [`Engine::with_externals`].
     pub fn new(project: &Project, media: &MediaPool) -> Result<Self, EngineError> {
+        Self::with_externals(project, media, None)
+    }
+
+    /// Compile `project` with its plug-ins taken from `externals`. One that cannot run is left out
+    /// of its chain and reported by [`Engine::missing`].
+    pub fn with_externals(
+        project: &Project,
+        media: &MediaPool,
+        mut externals: Option<&mut dyn Externals>,
+    ) -> Result<Self, EngineError> {
         project.validate().map_err(|e| EngineError(e.0))?;
         let order = project.processing_order().map_err(|e| EngineError(e.0))?;
         let rate = project.sample_rate;
@@ -28,9 +41,22 @@ impl Engine {
         let position_of = |id| tracks.iter().position(|t| t.id == id).unwrap_or(master);
         let audible = audible_tracks(&tracks);
 
+        if let Some(externals) = &mut externals {
+            let devices: Vec<Id> = tracks
+                .iter()
+                .flat_map(|t| &t.inserts)
+                .map(|d| d.id)
+                .collect();
+            externals.keep(&devices);
+        }
         let mut strips = Vec::with_capacity(tracks.len());
+        let mut missing = Vec::new();
         for (i, track) in tracks.iter().enumerate() {
-            let mut strip = strip(project, media, track)?;
+            let externals: Option<&mut dyn Externals> = match externals {
+                Some(ref mut e) => Some(&mut **e),
+                None => None,
+            };
+            let mut strip = strip(project, media, track, externals, &mut missing)?;
             strip.audible = i == master || (!track.mute && audible.contains(&track.id));
             if i == master {
                 strip.audible = !track.mute;
@@ -78,6 +104,7 @@ impl Engine {
             playing: false,
             loop_region: None,
             latency,
+            missing,
         };
         engine.set_loop(project.loop_region.filter(|r| r.enabled).map(|r| {
             (
@@ -148,7 +175,13 @@ fn curve(project: &Project, track: &Track, target: &Target) -> Option<Curve> {
     })
 }
 
-fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, EngineError> {
+fn strip(
+    project: &Project,
+    media: &MediaPool,
+    track: &Track,
+    mut externals: Option<&mut dyn Externals>,
+    missing: &mut Vec<(Id, String)>,
+) -> Result<Strip, EngineError> {
     let rate = project.sample_rate;
     let mixes = matches!(track.kind, TrackKind::Bus | TrackKind::Master);
     let channels = if mixes { project.layout.channels() } else { 2 };
@@ -208,6 +241,17 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
 
     let mut slots = Vec::new();
     for device in track.inserts.iter().filter(|d| d.enabled) {
+        if is_external(&device.kind) {
+            let externals: Option<&mut dyn Externals> = match externals {
+                Some(ref mut e) => Some(&mut **e),
+                None => None,
+            };
+            match external_slot(project, track, device, externals, channels) {
+                Ok(slot) => slots.push(slot),
+                Err(why) => missing.push((device.id, why)),
+            }
+            continue;
+        }
         let kind = EffectKind::from_id(&device.kind)
             .ok_or_else(|| EngineError(format!("unknown effect {:?}", device.kind)))?;
         let info = kind.params();
@@ -228,25 +272,16 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
                 value
             })
             .collect();
-        let curves = track
-            .lanes
-            .iter()
-            .filter_map(|lane| match &lane.target {
-                Target::Param { device: d, param } if *d == device.id => {
-                    let index = kind.param(param)?;
-                    let mut curve = curve(project, track, &lane.target)?;
-                    curve.ratio = kind.params().get(index).is_some_and(ratio);
-                    Some((index, curve))
-                }
-                _ => None,
-            })
-            .collect();
+        let curves = device_curves(project, track, device.id, |param| {
+            let index = kind.param(param)?;
+            Some((index, info.get(index).is_some_and(ratio)))
+        });
         slots.push(Slot {
             device: device.id,
-            kind,
+            kind: SlotKind::Builtin(kind),
             effect,
             more,
-            info,
+            ranges: info.iter().map(|p| (p.min, p.max)).collect(),
             values,
             curves,
         });
@@ -290,6 +325,68 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
         gain: (0.0, 0.0),
         buffers: vec![[0.0; CHUNK]; channels],
         level: Level::default(),
+    })
+}
+
+/// The automation of one device: `find` gives a control's index and whether it slides by ratio.
+fn device_curves(
+    project: &Project,
+    track: &Track,
+    device: Id,
+    find: impl Fn(&str) -> Option<(usize, bool)>,
+) -> Vec<(usize, Curve)> {
+    track
+        .lanes
+        .iter()
+        .filter_map(|lane| match &lane.target {
+            Target::Param { device: d, param } if *d == device => {
+                let (index, ratio) = find(param)?;
+                let mut curve = curve(project, track, &lane.target)?;
+                curve.ratio = ratio;
+                Some((index, curve))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn external_slot(
+    project: &Project,
+    track: &Track,
+    device: &Device,
+    externals: Option<&mut dyn Externals>,
+    channels: usize,
+) -> Result<Slot, String> {
+    let externals =
+        externals.ok_or_else(|| format!("the plug-in {:?} cannot be used here", device.kind))?;
+    let params = externals
+        .describe(&device.kind)
+        .map(|d| d.params.to_vec())
+        .ok_or_else(|| format!("the plug-in {:?} is not installed", device.kind))?;
+    let count = groups(channels).count();
+    let mut effects = externals
+        .open(device, project.sample_rate, count)?
+        .into_iter();
+    let effect: Box<dyn Effect> = effects
+        .next()
+        .ok_or_else(|| "the plug-in did not start".to_owned())?;
+    let more: Vec<_> = effects.collect();
+    if more.len() + 1 != count {
+        return Err("the plug-in did not start".to_owned());
+    }
+    Ok(Slot {
+        device: device.id,
+        kind: SlotKind::External(device.kind.clone()),
+        effect,
+        more,
+        ranges: params.iter().map(|p| (p.min, p.max)).collect(),
+        values: params
+            .iter()
+            .map(|p| p.clamp(device.params.get(&p.id).copied().unwrap_or(p.default)))
+            .collect(),
+        curves: device_curves(project, track, device.id, |name| {
+            Some((params.iter().position(|p| p.id == name)?, false))
+        }),
     })
 }
 

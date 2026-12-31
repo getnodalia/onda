@@ -12,9 +12,10 @@ use egui::{Context, Key, Modifiers, ViewportCommand};
 use nodalia_theme::for_egui::{self, Appearance};
 use nodalia_theme::{Accent, Mode};
 use nodui_kit_egui::Host;
-use onda_engine::{Controller, live};
+use onda_engine::{Controller, Engine, Externals, live};
 use onda_io::{Output, Recorder};
 use onda_media::AudioData;
+use onda_plugins::Rack;
 use onda_project::{Content, EXTENSION, Id, Project, TrackKind};
 use onda_session::{Session, newer_autosave, read_script};
 use onda_time::Tick;
@@ -24,6 +25,7 @@ use crate::arrange::Arrange;
 use crate::commands::{ALL, Cmd};
 use crate::i18n::Lang;
 use crate::mixer::Mixer;
+use crate::plugins::{Found, Plugins};
 use crate::prefs::{Prefs, Theme, state_dir};
 use crate::roll::{ROW, Roll};
 use crate::score::ScoreView;
@@ -126,6 +128,7 @@ pub struct App {
     score: Host,
     pub(crate) tab: Tab,
     audio: Option<Audio>,
+    plugins: Plugins,
     pub(crate) audio_error: Option<String>,
     /// The project revision the model and the engine were last built from.
     built: Option<u64>,
@@ -173,6 +176,7 @@ impl std::fmt::Debug for App {
 
 fn model(project: Project, lang: Lang) -> Model {
     Model {
+        plugins: None,
         project,
         revision: 0,
         peaks: HashMap::new(),
@@ -211,6 +215,7 @@ impl App {
             shared,
             tab: options.tab,
             audio: None,
+            plugins: Plugins::search(),
             audio_error: None,
             built: None,
             peaks: HashMap::new(),
@@ -400,17 +405,53 @@ impl App {
                 return;
             }
         }
-        let engine = match self.session.engine() {
-            Ok(engine) => engine,
-            Err(e) => {
+        // With nothing to play through, plug-ins are not started just to check the project.
+        if self.audio.is_none() {
+            if let Err(e) = self.session.engine() {
                 self.fail(e.0);
-                return;
             }
+            return;
+        }
+        let Some(engine) = self.build_engine() else {
+            return;
         };
         if let Some(audio) = &self.audio {
             audio.controller.load(engine);
             audio.controller.set_loop(self.loop_samples());
         }
+    }
+
+    /// The project compiled to be heard, with its plug-ins running.
+    fn build_engine(&mut self) -> Option<Engine> {
+        let live = self.plugins.live.as_mut().map(|r| r as &mut dyn Externals);
+        let built = Engine::with_externals(self.session.project(), self.session.media(), live);
+        match built {
+            Ok(engine) => {
+                // While the plug-ins are still being looked for, none can be called missing.
+                if !self.plugins.searching()
+                    && let Some(why) = self.plugins.news(engine.missing())
+                {
+                    let left = self.lang().tr("An effect is left out");
+                    self.fail(format!("{left}: {why}"));
+                }
+                Some(engine)
+            }
+            Err(e) => {
+                self.fail(e.0);
+                None
+            }
+        }
+    }
+
+    /// Use what the search for plug-ins found.
+    fn plugins_found(&mut self, (host, scan): Found) {
+        // One rack renders exports, one only names and lists, and one is heard.
+        self.session
+            .set_plugins(Box::new(Rack::offline(host.clone(), &scan)));
+        self.shared.model.borrow_mut().plugins = Some(Rc::new(Rack::offline(host.clone(), &scan)));
+        self.plugins.live = Some(Rack::live(host, &scan));
+        self.built = None;
+        self.shared.changed();
     }
 
     fn loop_samples(&self) -> Option<(u64, u64)> {
@@ -438,7 +479,7 @@ impl App {
         let (controller, processor) = live();
         match Output::start(processor, rate, wanted) {
             Ok(output) => {
-                if let Ok(engine) = self.session.engine() {
+                if let Some(engine) = self.build_engine() {
                     controller.load(engine);
                 }
                 controller.set_loop(self.loop_samples());
@@ -1351,6 +1392,20 @@ impl App {
 
     /// Playhead, meters, recording and autosave.
     fn tick(&mut self, ctx: &Context) {
+        if let Some(found) = self.plugins.take() {
+            self.plugins_found(found);
+            ctx.request_repaint();
+        } else if self.plugins.searching() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let failures = self
+            .plugins
+            .live
+            .as_mut()
+            .map_or_else(Vec::new, Externals::failures);
+        if let Some(why) = failures.into_iter().next() {
+            self.fail(why);
+        }
         if let Some(take) = &mut self.take {
             take.recorder.poll();
         }

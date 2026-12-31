@@ -30,6 +30,7 @@ mod knob;
 mod layout;
 mod mixer;
 mod overlays;
+mod plugins;
 mod prefs;
 mod roll;
 mod score;

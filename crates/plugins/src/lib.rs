@@ -2,9 +2,17 @@
 //! Finding third-party plug-ins and asking the plug-in host process about them.
 //!
 //! No plug-in code is loaded here: `onda-plugin-host` does that in a process of its own, so a
-//! plug-in that crashes or hangs costs one report, not the application.
+//! plug-in that crashes or hangs costs one report, or one bypassed effect, not the application.
 
 #![forbid(unsafe_code)]
+
+mod client;
+pub mod protocol;
+mod queue;
+mod rack;
+
+pub use client::{Client, hex};
+pub use rack::{LEAD, Rack, Scanned};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

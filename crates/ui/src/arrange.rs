@@ -198,7 +198,12 @@ fn auto_value(y: f32, info: &LaneInfo, at: f32) -> f32 {
 
 /// The automation lane a track shows, if it shows one.
 fn shown(m: &Model, track: &Track) -> Option<LaneInfo> {
-    automation::shown(&m.project, track, m.automation.get(&track.id)?)
+    automation::shown(
+        &m.project,
+        track,
+        m.automation.get(&track.id)?,
+        m.externals(),
+    )
 }
 
 /// Where the fade handles of an audio clip are, in x.
@@ -1164,7 +1169,8 @@ impl Arrange {
             if let Some(info) = automating {
                 self.automation(p, m, track, &info, y, size.width);
             } else if let Some(lane) = track.lane(&Target::Volume)
-                && let Some(info) = automation::shown(&m.project, track, &Target::Volume)
+                && let Some(info) =
+                    automation::shown(&m.project, track, &Target::Volume, m.externals())
             {
                 let points = curve(m, &info, &lane.points, y, size);
                 p.line(
@@ -1272,7 +1278,7 @@ impl Arrange {
                 outline(p, rect(x - 4.0, py - 4.0, 8.0, 8.0), 4.0, c.panel, c.accent);
             }
         }
-        let name = automation::label(m.lang, &m.project, track, info);
+        let name = automation::label(m.lang, &m.project, track, info, m.externals());
         let wide = (name.chars().count() as f32 * 6.4 + 14.0).min(width - HEADER - 12.0);
         outline(
             p,

@@ -10,7 +10,7 @@ Pick from the top. Each closed gap updates its row in [parity.md](parity.md).
 | 4 | No master lane in the interface, no recording of knob moves | a fade-out of the whole mix needs `onda-cli` |
 | 5 | No crossfades, takes or comping | overdubs need manual editing |
 | 6 | Time-stretch rewrites the audio; no warp markers | loops do not follow the tempo |
-| 7 | No third-party plug-ins on tracks (CLAP is scanned but not processed) | only the built-in instruments and effects |
+| 7 | Plug-ins are CLAP effects only: no instruments, saved state or plug-in windows; every start scans them again | synth plug-ins and presets cannot be used; settings are lists of sliders |
 | 8 | No MIDI input or controller mapping | notes are drawn with the mouse |
 | 9 | Autosave of unsaved projects uses one file | two instances of Onda overwrite each other's copy |
 | 10 | No metronome count-in | takes start without a lead-in |

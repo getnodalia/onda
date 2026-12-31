@@ -19,6 +19,7 @@ use serde_json::json;
 use crate::draw::{chip, label, line, outline, rect};
 use crate::i18n::Lang;
 use crate::icons::{self, Ink};
+use crate::plugins::device_name;
 use crate::shared::{Action, Level, Model, Shared};
 use crate::theme::{palette_of, track_color};
 
@@ -417,7 +418,7 @@ impl Mixer {
                         y + 1.0,
                         STRIP - 40.0,
                         10.5,
-                        kind_name(lang, &device.kind),
+                        &device_name(lang, m.externals(), &device.kind),
                         ink,
                     );
                 }
