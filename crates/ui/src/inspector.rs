@@ -31,7 +31,7 @@ const SWATCHES: [[u8; 3]; 10] = [
     [0x78, 0x71, 0x6C],
 ];
 
-pub(crate) fn param_name(lang: Lang, id: &str, english: &'static str) -> &'static str {
+pub(crate) fn param_name<'a>(lang: Lang, id: &str, english: &'a str) -> &'a str {
     match id {
         "gain_db" | "gain" => lang.tr("Gain"),
         "invert_left" => lang.tr("Invert left"),

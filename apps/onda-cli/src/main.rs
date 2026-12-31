@@ -62,8 +62,17 @@ fn execute(session: &mut Session, id: &str, params: Value) -> Result<Value, Stri
         .map_err(|e| format!("{id}: {e}"))
 }
 
+/// Let the session use the plug-ins of this computer, looked for only when one is asked about.
+fn with_plugins(session: &mut Session) {
+    if let Some(host) = onda_plugins::host_path() {
+        let rack = onda_plugins::Scanned::new(host, onda_plugins::search_paths());
+        session.set_plugins(Box::new(rack));
+    }
+}
+
 fn open(path: &str) -> Result<Session, String> {
     let mut session = Session::default();
+    with_plugins(&mut session);
     let out = execute(&mut session, "file.open", json!({ "path": path }))?;
     for warning in out
         .get("warnings")
@@ -215,6 +224,7 @@ fn serve_mcp(path: &str) -> Result<String, String> {
     for warning in warnings {
         eprintln!("onda-cli: {warning}");
     }
+    with_plugins(host.session_mut());
     serve(
         &Server::new("onda", env!("CARGO_PKG_VERSION")),
         &mut host,

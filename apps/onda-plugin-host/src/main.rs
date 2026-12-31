@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+mod run;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -71,10 +73,21 @@ fn describe(file: &Path) -> Result<(), String> {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let verb = args.next();
-    let file = args.next().map(PathBuf::from);
+    let file = args.next();
+    if verb.as_deref() == Some("run".as_ref()) {
+        let port = file.and_then(|p| p.to_str().and_then(|p| p.parse().ok()));
+        return match port.ok_or_else(|| "no port".to_owned()).and_then(run::run) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let file = file.map(PathBuf::from);
     let result = match (verb.as_deref().and_then(|v| v.to_str()), file) {
         (Some("describe"), Some(file)) => describe(&file),
-        _ => Err("usage: onda-plugin-host describe <file.clap>".to_owned()),
+        _ => Err("usage: onda-plugin-host describe <file.clap> | run <port>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

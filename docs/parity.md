@@ -45,7 +45,7 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | A2 | Audio recording | experimental | UI | 0 | held in memory, no latency compensation |
 | A3 | MIDI input and controllers | planned | | 0 | |
 | T1 | Time-stretch and pitch shift | experimental | UI, `clip.stretch`, `clip.pitch` | 1 (`stretching_keeps_pitch_and_level`) | makes a new copy of the audio; no warp markers; quality not compared |
-| G1 | Third-party plug-ins on tracks (CLAP, LV2, VST3, AU) | planned | | 0 | |
+| G1 | Third-party plug-ins on tracks (CLAP, LV2, VST3, AU) | experimental | `onda-cli` (`device.add`, `device.set`, `automation.*`, `render`) | 3 (`a_render_runs_through_the_plug_in_in_step_with_the_mix`, `automation_moves_a_plug_in_control`, `a_plug_in_that_crashes_fails_the_render`, `playing_goes_through_the_plug_in_and_survives_its_crash`; an LSP limiter on the demo master tried by hand) | CLAP effects only, stereo; not in the app; no instruments, plug-in state or windows; live playback tested without a sound card; Linux only tried |
 | G2 | CLAP scan in a separate process: ports, notes, parameters | experimental | `onda-cli plugins` | 3 (`a_scan_reads_what_it_can_and_reports_what_it_cannot`; the 176 LSP plug-ins of Ubuntu's package listed by hand) | Linux only tried; not reachable from the app |
 | N1 | Notation: score view and MusicXML export | experimental | UI (Score tab), `notation.export` | 2 (`notation` and `session` tests; MusicXML checked by hand against the W3C 4.0 schema and music21) | read only; one voice per staff; no printing, dynamics, articulations or lyrics; not compared with another editor's engraving |
 | V1 | Video in sync with the arrangement | planned | | 0 | |
@@ -65,3 +65,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-31 | 5 | Score view and MusicXML export (N1). |
 | 2026-12-31 | 6 | Scripts, MCP server and assistant (AI1 to AI3). |
 | 2026-12-31 | 7 | CLAP host process and scanner (G2). |
+| 2026-12-31 | 8 | CLAP effects on tracks from the command line, each in its own process (G1). |

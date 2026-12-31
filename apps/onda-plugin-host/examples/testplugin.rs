@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Two tiny CLAP plug-ins for Onda's tests: a stereo gain and a tone that sounds at a note's
-//! velocity while the note is held.
+//! velocity while the note is held. The gain crashes on a signal over 1000.
 
 #![allow(unsafe_code, non_upper_case_globals)]
 
@@ -132,6 +132,10 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
                     state.level.get() as f32
                 } else {
                     let from = (*(*p.audio_inputs).data32.add(channel)).add(i as usize);
+                    // A signal no music has makes the gain crash, for tests of what happens then.
+                    if (*from).abs() > 1_000.0 {
+                        std::process::abort();
+                    }
                     *from * state.gain.get() as f32
                 };
             }

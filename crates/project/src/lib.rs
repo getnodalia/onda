@@ -215,6 +215,15 @@ pub struct Instrument {
     pub media: Option<Id>,
 }
 
+/// What a device's kind starts with when it is a CLAP plug-in: `clap:` and the plug-in's id.
+pub const CLAP_PREFIX: &str = "clap:";
+
+/// Whether a device is a third-party plug-in rather than one of Onda's effects. A project only
+/// names a plug-in; which file holds it is found on the computer that opens the project.
+pub fn is_external(kind: &str) -> bool {
+    kind.starts_with(CLAP_PREFIX)
+}
+
 /// An effect in a track's chain, named by its kind id (`"eq"`, `"compressor"`…).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Device {

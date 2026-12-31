@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 
 use onda_time::MAX_TICK;
 
-use crate::{Content, Id, Output, Project, Target, Track, TrackKind};
+use crate::{Content, Id, Output, Project, Target, Track, TrackKind, is_external};
 
 pub mod limits {
     pub const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -18,6 +18,9 @@ pub mod limits {
     pub const MAX_NOTES: usize = 1 << 20;
     pub const MAX_DEVICES_PER_TRACK: usize = 32;
     pub const MAX_DEVICES: usize = 1_024;
+    /// Bytes of a plug-in device's kind, and settings it may keep.
+    pub const MAX_PLUGIN_KIND: usize = 256;
+    pub const MAX_PLUGIN_PARAMS: usize = 8_192;
     pub const MAX_SENDS_PER_TRACK: usize = 16;
     pub const MAX_LANES_PER_TRACK: usize = 128;
     pub const MAX_POINTS_PER_LANE: usize = 1 << 16;
@@ -209,8 +212,17 @@ impl Project {
             devices += track.inserts.len();
             for device in &track.inserts {
                 unique(device.id)?;
-                check(device.kind.len() <= 64 && device.params.len() <= 64, || {
-                    "a device has too many settings".into()
+                let (kind, params) = if is_external(&device.kind) {
+                    (limits::MAX_PLUGIN_KIND, limits::MAX_PLUGIN_PARAMS)
+                } else {
+                    (64, 64)
+                };
+                check(
+                    device.kind.len() <= kind && device.params.len() <= params,
+                    || "a device has too many settings".into(),
+                )?;
+                check(device.params.keys().all(|k| k.len() <= 64), || {
+                    "a device setting has too long a name".into()
                 })?;
                 finite_params(device.params.values())?;
             }

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod external;
 mod instruments;
 mod live;
 mod render;
@@ -15,16 +16,17 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use onda_dsp::{Effect, EffectKind, ParamInfo, db_to_gain, pan_gains};
+use onda_dsp::{Effect, EffectKind, db_to_gain, pan_gains};
 use onda_media::AudioData;
 use onda_project::{Id, Layout, MAX_OUTPUTS, Surround, slide};
 use onda_time::TempoMap;
 
 use crate::surround::{Matrix, Panner, Position};
 
+pub use external::{Description, ExternalParam, Externals};
 pub use instruments::{VOICES, instrument_params};
 pub use live::{Controller, Processor, live};
-pub use render::{RenderOptions, render};
+pub use render::{RenderOptions, render, render_with};
 pub use surround::{Gains, speaker_gains};
 
 /// Audio files by media id, already at the project's sample rate.
@@ -139,14 +141,23 @@ impl Curve {
     }
 }
 
+/// What a slot runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SlotKind {
+    Builtin(EffectKind),
+    /// A plug-in, by the kind of its device.
+    External(String),
+}
+
 pub(crate) struct Slot {
     pub device: Id,
-    pub kind: EffectKind,
+    pub kind: SlotKind,
     /// The effect on the front pair, which is all there is on a stereo strip.
     pub effect: Box<dyn Effect>,
     /// One more for every other group of channels of a surround strip.
     pub more: Vec<Box<dyn Effect>>,
-    pub info: &'static [ParamInfo],
+    /// The lowest and highest value of each control.
+    pub ranges: Vec<(f32, f32)>,
     pub values: Vec<f32>,
     pub curves: Vec<(usize, Curve)>,
 }
@@ -381,14 +392,14 @@ impl Strip {
     fn process(&mut self, position: u64, frames: usize) {
         for slot in &mut self.slots {
             for (index, curve) in &slot.curves {
-                let (Some(info), Some(current), Some(value)) = (
-                    slot.info.get(*index),
+                let (Some(&(min, max)), Some(current), Some(value)) = (
+                    slot.ranges.get(*index),
                     slot.values.get_mut(*index),
                     curve.value(position),
                 ) else {
                     continue;
                 };
-                let value = info.clamp(value);
+                let value = value.max(min).min(max);
                 if value != *current {
                     *current = value;
                     slot.effect.set(*index, value);
@@ -499,6 +510,8 @@ pub struct Engine {
     pub(crate) playing: bool,
     pub(crate) loop_region: Option<(u64, u64)>,
     pub(crate) latency: usize,
+    /// Devices that are not running, each with why.
+    pub(crate) missing: Vec<(Id, String)>,
 }
 
 impl Engine {
@@ -522,6 +535,11 @@ impl Engine {
 
     pub fn playing(&self) -> bool {
         self.playing
+    }
+
+    /// Devices left out of their chain because their plug-in cannot run, each with why.
+    pub fn missing(&self) -> &[(Id, String)] {
+        &self.missing
     }
 
     /// Click on every beat while playing. It is never part of a render unless turned on.

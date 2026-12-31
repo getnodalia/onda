@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use onda_dsp::{EffectKind, LoudnessMeter, ParamInfo, true_peak};
-use onda_engine::{RenderOptions, instrument_params, render};
+use onda_engine::{Externals, RenderOptions, instrument_params};
 use onda_media::{AudioData, FileFormat, SampleFormat};
 use onda_project::{
     AudioClip, Clip, Content, Device, Id, Instrument, InstrumentKind, Lane, Layout, LoopRegion,
     Marker, MidiClip, Note, Output, PALETTE, Point, Project, Send, Target, Track, TrackKind,
+    is_external,
 };
 use onda_time::{PPQ, Tick, TimeSignature, clamp_milli_bpm};
 use serde_json::{Value, json};
@@ -109,11 +110,14 @@ pub(crate) fn execute(
                         .filter(|r| (8_000..=384_000).contains(r))
                         .map_or_else(|| err("the sample rate is out of range"), Ok)
                 })?;
-            *session = Session::new(Project::new(p.opt_str("name")?.unwrap_or("Untitled"), rate));
+            session.replace(Session::new(Project::new(
+                p.opt_str("name")?.unwrap_or("Untitled"),
+                rate,
+            )));
             Ok(json!({}))
         }
         "file.demo" => {
-            *session = demo::demo()?;
+            session.replace(demo::demo()?);
             Ok(json!({}))
         }
         "file.open" => {
@@ -121,7 +125,7 @@ pub(crate) fn execute(
                 Path::new(p.str("path")?),
                 p.opt_bool("recover")?.unwrap_or(false),
             )?;
-            *session = opened;
+            session.replace(opened);
             if p.opt_bool("untitled")?.unwrap_or(false) {
                 session.detach();
             }
@@ -156,11 +160,18 @@ pub(crate) fn execute(
         "edit.undo" => Ok(json!({ "undone": session.step_back()? })),
         "edit.redo" => Ok(json!({ "redone": session.step_forward()? })),
         "analyze.loudness" => loudness(session),
-        "automation.targets" => targets(session.project(), p.id("track")?),
+        "automation.targets" => targets(session.project(), p.id("track")?, session.plugins()),
         "project.info" => Ok(info_json(session)),
-        "project.catalog" => Ok(catalog_json()),
+        "project.catalog" => Ok(catalog_json(session.plugins())),
         "clip.notes" => notes_json(session.project(), p.id("clip")?),
-        _ => session.edit(label, |project| edit(project, id, &p)),
+        _ => {
+            // Out of the way while the project is changed, then back.
+            let plugins = std::mem::take(&mut session.plugins);
+            let known = plugins.0.as_deref().map(|p| p as &dyn Externals);
+            let out = session.edit(label, |project| edit(project, id, &p, known));
+            session.plugins = plugins;
+            out
+        }
     }
 }
 
@@ -194,6 +205,51 @@ fn device_of<'a>(project: &'a mut Project, p: &Params) -> Result<&'a mut Device,
         .flat_map(|t| t.inserts.iter_mut())
         .find(|d| d.id == id)
         .map_or_else(|| err(format!("there is no effect {id}")), Ok)
+}
+
+/// The kind of a new effect: one of Onda's, or a plug-in that is installed.
+fn effect_kind(name: &str, plugins: Option<&dyn Externals>) -> Result<String, CommandError> {
+    if is_external(name) {
+        return match plugins.and_then(|p| p.describe(name)) {
+            Some(found) if found.instrument => err(format!(
+                "{} is an instrument, and instruments cannot be used yet",
+                found.name
+            )),
+            Some(_) => Ok(name.to_owned()),
+            None => err(format!("there is no plug-in {name:?}")),
+        };
+    }
+    if let Some(kind) = EffectKind::from_id(name) {
+        return Ok(kind.id().into());
+    }
+    let all: Vec<_> = EffectKind::ALL.iter().map(|k| k.id()).collect();
+    err(format!(
+        "no effect {name:?}; there is {} and plug-ins as clap:ID",
+        all.join(", ")
+    ))
+}
+
+/// Set a plug-in's control, named by its number or its name.
+fn set_plugin_param(
+    device: &mut Device,
+    plugins: Option<&dyn Externals>,
+    p: &Params,
+) -> Result<(), CommandError> {
+    let Some(found) = plugins.and_then(|x| x.describe(&device.kind)) else {
+        return err(format!("there is no plug-in {:?}", device.kind));
+    };
+    let name = p.str("param")?;
+    let Some(param) = found
+        .params
+        .iter()
+        .find(|x| x.id == name)
+        .or_else(|| found.params.iter().find(|x| x.name == name))
+    else {
+        return err(format!("{} has no setting {name:?}", found.name));
+    };
+    let value = param.clamp(p.number("value")? as f32);
+    device.params.insert(param.id.clone(), value);
+    Ok(())
 }
 
 fn param_in(list: &'static [ParamInfo], name: &str) -> Result<&'static ParamInfo, CommandError> {
@@ -263,8 +319,12 @@ pub fn target_text(target: &Target) -> String {
     }
 }
 
-fn targets(project: &Project, track: Id) -> Result<Value, CommandError> {
-    let found = lanes(project, track);
+fn targets(
+    project: &Project,
+    track: Id,
+    plugins: Option<&dyn Externals>,
+) -> Result<Value, CommandError> {
+    let found = lanes(project, track, plugins);
     if found.is_empty() {
         return err(format!("there is no track {track}"));
     }
@@ -279,7 +339,11 @@ fn targets(project: &Project, track: Id) -> Result<Value, CommandError> {
                 "max": l.max,
                 "value": l.value,
                 "effect": match l.owner {
-                    Owner::Effect(_, kind) => Some(kind.id()),
+                    Owner::Effect(_, kind) => Some(kind.id().to_owned()),
+                    Owner::Plugin(device) => project
+                        .track(track)
+                        .and_then(|t| t.device(device))
+                        .map(|d| d.kind.clone()),
                     _ => None,
                 },
             })
@@ -486,7 +550,12 @@ fn duplicate_track(project: &mut Project, id: Id) -> Result<Value, CommandError>
     Ok(json!({ "track": new }))
 }
 
-fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandError> {
+fn edit(
+    project: &mut Project,
+    id: &str,
+    p: &Params,
+    plugins: Option<&dyn Externals>,
+) -> Result<Value, CommandError> {
     match id {
         "track.add" => {
             let kind = match p.str("kind")? {
@@ -658,11 +727,7 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             Ok(json!({}))
         }
         "device.add" => {
-            let kind = p.str("kind")?;
-            let Some(kind) = EffectKind::from_id(kind) else {
-                let all: Vec<_> = EffectKind::ALL.iter().map(|k| k.id()).collect();
-                return err(format!("no effect {kind:?}; there is {}", all.join(", ")));
-            };
+            let kind = effect_kind(p.str("kind")?, plugins)?;
             let new = project.allocate_id();
             let index = p.opt_id("index")?;
             let track = track_of(project, p)?;
@@ -675,7 +740,7 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
                 at,
                 Device {
                     id: new,
-                    kind: kind.id().into(),
+                    kind,
                     enabled: true,
                     params: BTreeMap::new(),
                 },
@@ -702,10 +767,14 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
                 device.enabled = enabled;
             }
             if p.has("param") {
-                let Some(kind) = EffectKind::from_id(&device.kind) else {
-                    return err("unknown effect");
-                };
-                set_param(&mut device.params, kind.params(), p)?;
+                if is_external(&device.kind) {
+                    set_plugin_param(device, plugins, p)?;
+                } else {
+                    let Some(kind) = EffectKind::from_id(&device.kind) else {
+                        return err("unknown effect");
+                    };
+                    set_param(&mut device.params, kind.params(), p)?;
+                }
             }
             Ok(json!({}))
         }
@@ -939,7 +1008,7 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             let hold = p.opt_bool("hold")?.unwrap_or(false);
             let curve = p.opt_number("curve")?.unwrap_or(0.0) as f32;
             let id = track_of(project, p)?.id;
-            let Some(info) = lane(project, id, &target) else {
+            let Some(info) = lane(project, id, &target, plugins) else {
                 return err("that track has no such control");
             };
             let value = info.accept(value);
@@ -1065,7 +1134,7 @@ fn export(session: &mut Session, p: &Params) -> Result<Value, CommandError> {
         Some("32f" | "float") => SampleFormat::Float32,
         Some(other) => return err(format!("no bit depth {other:?}: 16, 24, 32 or 32f")),
     };
-    let project = session.project();
+    let project = session.project().clone();
     let at = |key: &str| -> Result<Option<u64>, CommandError> {
         Ok(p.opt_time(key)?
             .map(|t| project.tempo.sample_at(t, project.sample_rate)))
@@ -1075,7 +1144,7 @@ fn export(session: &mut Session, p: &Params) -> Result<Value, CommandError> {
         end: at("end")?,
         downmix: p.opt_bool("downmix")?.unwrap_or(false),
     };
-    let audio = render(project, session.media(), options)?;
+    let audio = session.mix(&project, options)?;
     if audio.frames() == 0 {
         return err("there is nothing to export in that range");
     }
@@ -1120,8 +1189,9 @@ pub(crate) fn write_mix(
     Ok(())
 }
 
-fn loudness(session: &Session) -> Result<Value, CommandError> {
-    let audio = render(session.project(), session.media(), RenderOptions::default())?;
+fn loudness(session: &mut Session) -> Result<Value, CommandError> {
+    let project = session.project().clone();
+    let audio = session.mix(&project, RenderOptions::default())?;
     let channels: Vec<&[f32]> = audio.channels.iter().map(Vec::as_slice).collect();
     let weights = session.project().layout.loudness_weights();
     let mut meter = LoudnessMeter::with_weights(audio.sample_rate, weights);
@@ -1209,7 +1279,25 @@ fn param_json(params: &[ParamInfo]) -> Vec<Value> {
         .collect()
 }
 
-fn catalog_json() -> Value {
+fn plugins_json(plugins: &dyn Externals) -> Vec<Value> {
+    plugins
+        .kinds()
+        .iter()
+        .filter_map(|kind| {
+            let found = plugins.describe(kind)?;
+            Some(json!({
+                "kind": kind,
+                "name": found.name,
+                "instrument": found.instrument,
+                "params": found.params.iter().map(|p| json!({
+                    "id": p.id, "name": p.name, "min": p.min, "max": p.max, "default": p.default,
+                })).collect::<Vec<_>>(),
+            }))
+        })
+        .collect()
+}
+
+fn catalog_json(plugins: Option<&dyn Externals>) -> Value {
     let effects: Vec<Value> = EffectKind::ALL
         .iter()
         .map(|k| json!({ "kind": k.id(), "name": k.name(), "params": param_json(k.params()) }))
@@ -1218,7 +1306,8 @@ fn catalog_json() -> Value {
         .iter()
         .map(|&k| json!({ "kind": k.id(), "params": param_json(instrument_params(k)) }))
         .collect();
-    json!({ "effects": effects, "instruments": instruments })
+    let plugins = plugins.map(plugins_json).unwrap_or_default();
+    json!({ "effects": effects, "instruments": instruments, "plugins": plugins })
 }
 
 fn notes_json(project: &Project, clip: Id) -> Result<Value, CommandError> {

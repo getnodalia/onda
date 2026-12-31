@@ -13,7 +13,7 @@ use crate::shared::Shared;
 
 /// The control a track's lane shows when `target` was chosen: its volume if that one is gone.
 pub(crate) fn shown(project: &Project, track: &Track, target: &Target) -> Option<LaneInfo> {
-    lane(project, track.id, target).or_else(|| lane(project, track.id, &Target::Volume))
+    lane(project, track.id, target, None).or_else(|| lane(project, track.id, &Target::Volume, None))
 }
 
 /// The control a lane opens on: the first one already automated, else the volume.
@@ -34,7 +34,7 @@ pub(crate) fn label(lang: Lang, project: &Project, track: &Track, info: &LaneInf
         Target::Height => return lang.tr("Height").to_owned(),
         Target::Width => return lang.tr("Width").to_owned(),
         Target::Lfe => return lang.tr("LFE send").to_owned(),
-        _ => param_name(lang, info.param, info.name),
+        _ => param_name(lang, &info.param, &info.name),
     };
     match info.owner {
         Owner::Send(bus) => {
@@ -42,6 +42,10 @@ pub(crate) fn label(lang: Lang, project: &Project, track: &Track, info: &LaneInf
             format!("{} · {bus}", lang.tr("Send"))
         }
         Owner::Effect(_, kind) => format!("{} · {name}", kind_name(lang, kind.id())),
+        Owner::Plugin(device) => {
+            let plugin = track.device(device).map_or("", |d| d.kind.as_str());
+            format!("{plugin} · {name}")
+        }
         Owner::Instrument => {
             let instrument = track
                 .instrument
@@ -88,7 +92,7 @@ pub(crate) fn picker(
             {
                 show(s, track.id, None);
             }
-            for info in lanes(project, track.id) {
+            for info in lanes(project, track.id, None) {
                 let written = track
                     .lane(&info.target)
                     .is_some_and(|l| !l.points.is_empty());

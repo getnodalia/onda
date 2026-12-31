@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use onda_engine::{Engine, MediaPool};
+use onda_engine::{Engine, Externals, MediaPool, RenderOptions, render_with};
 use onda_media::AudioData;
 use onda_project::{Id, MediaRef, Project};
 use serde_json::Value;
@@ -89,6 +89,17 @@ pub struct Session {
     gesture: Option<bool>,
     /// Steps made and not undone, counting the ones the history no longer keeps.
     depth: usize,
+    /// Where third-party plug-ins come from, for checking their settings and for rendering.
+    plugins: Plugins,
+}
+
+#[derive(Default)]
+struct Plugins(Option<Box<dyn Externals + Send>>);
+
+impl fmt::Debug for Plugins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Plugins").field(&self.0.is_some()).finish()
+    }
 }
 
 impl Default for Session {
@@ -111,7 +122,38 @@ impl Session {
             autosaved: None,
             gesture: None,
             depth: 0,
+            plugins: Plugins::default(),
         }
+    }
+
+    /// Give the session the plug-ins of this computer. Rendering waits for them, so this is a
+    /// rack for offline use; playing needs one of its own.
+    pub fn set_plugins(&mut self, plugins: Box<dyn Externals + Send>) {
+        self.plugins = Plugins(Some(plugins));
+    }
+
+    pub fn plugins(&self) -> Option<&dyn Externals> {
+        self.plugins.0.as_deref().map(|p| p as &dyn Externals)
+    }
+
+    /// Put another project in this session's place; the plug-ins stay.
+    pub(crate) fn replace(&mut self, mut other: Self) {
+        std::mem::swap(&mut other.plugins, &mut self.plugins);
+        *self = other;
+    }
+
+    /// Render `project`, which plays this session's media.
+    pub(crate) fn mix(
+        &mut self,
+        project: &Project,
+        options: RenderOptions,
+    ) -> Result<AudioData, CommandError> {
+        let plugins = self
+            .plugins
+            .0
+            .as_mut()
+            .map(|p| &mut **p as &mut dyn Externals);
+        Ok(render_with(project, &self.media, options, plugins)?)
     }
 
     pub fn project(&self) -> &Project {

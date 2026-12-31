@@ -4,7 +4,7 @@
 use onda_media::{AudioData, MAX_SAMPLES};
 use onda_project::Project;
 
-use crate::{Engine, EngineError, MediaPool};
+use crate::{Engine, EngineError, Externals, MediaPool};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderOptions {
@@ -26,7 +26,27 @@ pub fn render(
     media: &MediaPool,
     options: RenderOptions,
 ) -> Result<AudioData, EngineError> {
-    let mut engine = Engine::new(project, media)?;
+    render_with(project, media, options, None)
+}
+
+/// [`render`] with plug-ins. A plug-in that cannot run, or that fails on the way, makes this an
+/// error: a mix without it would not be the mix asked for.
+pub fn render_with(
+    project: &Project,
+    media: &MediaPool,
+    options: RenderOptions,
+    mut externals: Option<&mut dyn Externals>,
+) -> Result<AudioData, EngineError> {
+    let mut engine = {
+        let externals: Option<&mut dyn Externals> = match externals {
+            Some(ref mut e) => Some(&mut **e),
+            None => None,
+        };
+        Engine::with_externals(project, media, externals)?
+    };
+    if let Some((device, why)) = engine.missing().first() {
+        return Err(EngineError(format!("effect {device} cannot run: {why}")));
+    }
     engine.set_loop(None);
     let rate = u64::from(project.sample_rate);
     let end = match options.end {
@@ -74,6 +94,13 @@ pub fn render(
             engine.process_channels(&mut slices);
         }
         at += block;
+    }
+    // Effects answer for their failures once they are closed.
+    drop(engine);
+    if let Some(externals) = externals
+        && let Some(why) = externals.failures().into_iter().next()
+    {
+        return Err(EngineError(why));
     }
     for channel in &mut mix {
         channel.drain(..latency.min(channel.len()));

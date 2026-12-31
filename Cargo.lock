@@ -2852,7 +2852,11 @@ name = "onda-plugin-host"
 version = "0.1.0-dev"
 dependencies = [
  "onda-clap",
+ "onda-engine",
+ "onda-media",
  "onda-plugins",
+ "onda-project",
+ "onda-time",
  "serde_json",
 ]
 
@@ -2860,6 +2864,9 @@ dependencies = [
 name = "onda-plugins"
 version = "0.1.0-dev"
 dependencies = [
+ "onda-dsp",
+ "onda-engine",
+ "onda-project",
  "serde",
  "serde_json",
 ]

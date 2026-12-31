@@ -31,6 +31,12 @@ crates/engine ───────┘
 - **Third-party plug-ins** load only in `onda-plugin-host`, a separate process, through `crates/clap`.
   `crates/plugins` starts it for each file, waits with a time limit and reads its report, so a crash or
   a hang costs one entry in the list.
+- **Plug-ins on tracks:** the engine knows them only through its `Externals` trait, which
+  `crates/plugins` implements with one host process for each device and pair of channels, spoken to
+  over a local socket with a one-time token. Offline, the renderer waits for each block. Live, the
+  audio thread only moves samples through lock-free queues that a worker thread serves, 2048 samples
+  behind (made up by delay compensation); a plug-in that crashes or stops answering is bypassed. A
+  project names a plug-in by its identifier, never by a file path.
 - **Scripts and agents:** a script is a list of session commands run as one change. `assistant` gives
   the same commands, and a few read-only questions, to the in-app assistant and to MCP clients. File
   and history commands are refused to both.
