@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Context, Key, Modifiers, ViewportCommand};
+use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::{self, Appearance};
 use nodalia_theme::{Accent, Mode};
 use nodui_kit_egui::Host;
@@ -1388,6 +1389,29 @@ impl App {
 
     pub(crate) fn dark_mode(&self) -> Mode {
         self.mode
+    }
+
+    /// How many plug-ins there are, and a way to look for them again from scratch.
+    pub(crate) fn plugin_preferences(&mut self, ui: &mut egui::Ui, look: &Look) {
+        let lang = self.lang();
+        let found = self
+            .shared
+            .model
+            .borrow()
+            .plugins
+            .as_ref()
+            .map_or(0, |p| p.kinds().len());
+        let searching = self.plugins.searching();
+        ui.horizontal(|ui| {
+            ui.label(if searching {
+                lang.tr("Looking for plug-ins…").to_owned()
+            } else {
+                format!("{} {found}", lang.tr("Plug-ins found:"))
+            });
+            if creator::secondary_button(ui, look, lang.tr("Scan again"), !searching).clicked() {
+                self.plugins.search_afresh();
+            }
+        });
     }
 
     /// Playhead, meters, recording and autosave.
