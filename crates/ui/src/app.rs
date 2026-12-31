@@ -141,6 +141,8 @@ pub struct App {
     pub(crate) editor_open: bool,
     pub(crate) browser_open: bool,
     pub(crate) inspector_open: bool,
+    /// The inspector is open but hidden, for lack of room beside the assistant.
+    pub(crate) inspector_crowded: bool,
     /// What is typed in the browser's search box.
     pub(crate) search: String,
     clipboard: Vec<Copied>,
@@ -222,6 +224,7 @@ impl App {
             editor_open: false,
             browser_open: true,
             inspector_open: true,
+            inspector_crowded: false,
             search: String::new(),
             clipboard: Vec::new(),
             metronome: false,
@@ -1070,7 +1073,14 @@ impl App {
             }
             Cmd::Browser => self.browser_open = !self.browser_open,
             Cmd::Editor => self.editor_open = !self.editor_open,
-            Cmd::Inspector => self.inspector_open = !self.inspector_open,
+            Cmd::Inspector => {
+                if self.inspector_crowded {
+                    self.toggle_assistant();
+                    self.inspector_open = true;
+                } else {
+                    self.inspector_open = !self.inspector_open;
+                }
+            }
             Cmd::Tool(tool) => {
                 self.shared.model.borrow_mut().tool = tool;
                 self.shared.changed();
