@@ -48,13 +48,13 @@ commands! {
     "notation.export", "Export score (MusicXML)", "path, track?, key? (-7 flats..7 sharps)";
     "edit.undo", "Undo", "";
     "edit.redo", "Redo", "";
-    "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm)";
+    "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm, or clap:ID)";
     "track.remove", "Delete track", "track";
     "track.set", "Change track", "track, name?, color? ([r,g,b]), volume_db?, pan?, mute?, solo?, arm?, output? (\"master\" or a bus id), front? (-1 back..1 front), height? (0..1), width? (0..1), lfe_db?";
     "track.move", "Move track", "track, index";
     "track.duplicate", "Duplicate track", "track";
     "send.set", "Set send", "track, bus, level_db?, pre_fader?, remove?";
-    "instrument.set", "Change instrument", "track, kind?, param?, value?, media?";
+    "instrument.set", "Change instrument", "track, kind? (synth sampler drums fm, or clap:ID), param?, value?, media?";
     "device.add", "Add effect", "track, kind, index?";
     "device.remove", "Remove effect", "device";
     "device.set", "Change effect", "device, param?, value?, enabled?";
@@ -212,7 +212,7 @@ fn effect_kind(name: &str, plugins: Option<&dyn Externals>) -> Result<String, Co
     if is_external(name) {
         return match plugins.and_then(|p| p.describe(name)) {
             Some(found) if found.instrument => err(format!(
-                "{} is an instrument, and instruments cannot be used yet",
+                "{} is an instrument: set it on an instrument track, not among the effects",
                 found.name
             )),
             Some(_) => Ok(name.to_owned()),
@@ -229,14 +229,40 @@ fn effect_kind(name: &str, plugins: Option<&dyn Externals>) -> Result<String, Co
     ))
 }
 
-/// Set a plug-in's control, named by its number or its name.
+/// The kind of an instrument: one of Onda's, or a plug-in instrument that is installed.
+fn instrument_kind(
+    name: &str,
+    plugins: Option<&dyn Externals>,
+) -> Result<(InstrumentKind, Option<String>), CommandError> {
+    if is_external(name) {
+        return match plugins.and_then(|p| p.describe(name)) {
+            Some(found) if found.instrument => Ok((InstrumentKind::Clap, Some(name.to_owned()))),
+            Some(found) => err(format!(
+                "{} is an effect: add it to a track's effects",
+                found.name
+            )),
+            None => err(format!("there is no plug-in {name:?}")),
+        };
+    }
+    if let Some(kind) = InstrumentKind::from_id(name) {
+        return Ok((kind, None));
+    }
+    let all: Vec<_> = InstrumentKind::ALL.iter().map(|k| k.id()).collect();
+    err(format!(
+        "no instrument {name:?}; there is {} and plug-ins as clap:ID",
+        all.join(", ")
+    ))
+}
+
+/// Set a plug-in's control, named by its number or its name, among the settings kept for it.
 fn set_plugin_param(
-    device: &mut Device,
+    kind: &str,
+    values: &mut BTreeMap<String, f32>,
     plugins: Option<&dyn Externals>,
     p: &Params,
 ) -> Result<(), CommandError> {
-    let Some(found) = plugins.and_then(|x| x.describe(&device.kind)) else {
-        return err(format!("there is no plug-in {:?}", device.kind));
+    let Some(found) = plugins.and_then(|x| x.describe(kind)) else {
+        return err(format!("there is no plug-in {kind:?}"));
     };
     let name = p.str("param")?;
     let Some(param) = found
@@ -248,7 +274,7 @@ fn set_plugin_param(
         return err(format!("{} has no setting {name:?}", found.name));
     };
     let value = param.clamp(p.number("value")? as f32);
-    device.params.insert(param.id.clone(), value);
+    values.insert(param.id.clone(), value);
     Ok(())
 }
 
@@ -575,11 +601,13 @@ fn edit(
             let name = p.opt_str("name")?.map_or(default, str::to_owned);
             let mut track = Track::new(new, name, kind, color);
             if let Some(instrument) = p.opt_str("instrument")? {
-                let Some(kind) = InstrumentKind::from_id(instrument) else {
-                    return err(format!("no instrument {instrument:?}"));
-                };
+                if track.kind != TrackKind::Instrument {
+                    return err("only instrument tracks have an instrument");
+                }
+                let (kind, plugin) = instrument_kind(instrument, plugins)?;
                 track.instrument = Some(Instrument {
                     kind,
+                    plugin,
                     ..Instrument::default()
                 });
             }
@@ -697,10 +725,7 @@ fn edit(
         }
         "instrument.set" => {
             let kind = match p.opt_str("kind")? {
-                Some(k) => Some(
-                    InstrumentKind::from_id(k)
-                        .map_or_else(|| err(format!("no instrument {k:?}")), Ok)?,
-                ),
+                Some(k) => Some(instrument_kind(k, plugins)?),
                 None => None,
             };
             let media = p.opt_id("media")?;
@@ -708,21 +733,29 @@ fn edit(
             let Some(instrument) = &mut track.instrument else {
                 return err("that track has no instrument");
             };
-            if let Some(kind) = kind
-                && kind != instrument.kind
+            if let Some((kind, plugin)) = kind
+                && (kind != instrument.kind || plugin != instrument.plugin)
             {
                 instrument.kind = kind;
+                instrument.plugin = plugin;
                 instrument.params.clear();
+                // The automation was of the other instrument's settings.
+                track
+                    .lanes
+                    .retain(|l| !matches!(l.target, Target::Instrument(_)));
             }
             if media.is_some() {
                 instrument.media = media;
             }
             if p.has("param") {
-                set_param(
-                    &mut instrument.params,
-                    instrument_params(instrument.kind),
-                    p,
-                )?;
+                match &instrument.plugin {
+                    Some(kind) => set_plugin_param(kind, &mut instrument.params, plugins, p)?,
+                    None => set_param(
+                        &mut instrument.params,
+                        instrument_params(instrument.kind),
+                        p,
+                    )?,
+                }
             }
             Ok(json!({}))
         }
@@ -768,7 +801,7 @@ fn edit(
             }
             if p.has("param") {
                 if is_external(&device.kind) {
-                    set_plugin_param(device, plugins, p)?;
+                    set_plugin_param(&device.kind, &mut device.params, plugins, p)?;
                 } else {
                     let Some(kind) = EffectKind::from_id(&device.kind) else {
                         return err("unknown effect");
@@ -1239,7 +1272,10 @@ fn info_json(session: &Session) -> Value {
                     "bus": s.target, "level_db": s.level_db, "pre_fader": s.pre_fader,
                 })).collect::<Vec<_>>(),
                 "automated": t.lanes.iter().map(|l| target_text(&l.target)).collect::<Vec<_>>(),
-                "instrument": t.instrument.as_ref().map(|i| json!({ "kind": i.kind, "params": i.params })),
+                "instrument": t.instrument.as_ref().map(|i| json!({
+                    "kind": i.plugin.clone().unwrap_or_else(|| i.kind.id().into()),
+                    "params": i.params,
+                })),
                 "effects": t.inserts.iter().map(|d| json!({
                     "id": d.id, "kind": d.kind, "enabled": d.enabled, "params": d.params,
                 })).collect::<Vec<_>>(),

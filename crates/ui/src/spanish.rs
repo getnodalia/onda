@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Sorted by the English text, for binary search.
 const SPANISH: &[(&str, &str)] = &[
+    ("A plug-in is left out", "Se ha dejado fuera un plugin"),
     ("AI assistant", "Asistente de IA"),
     ("About Onda", "Acerca de Onda"),
     ("Add a track or import audio to begin.", "Añade una pista o importa audio para empezar."),
@@ -12,7 +13,6 @@ const SPANISH: &[(&str, &str)] = &[
     ("Add track", "Añadir pista"),
     ("Adds to", "Se añade a"),
     ("Alt + drag", "Alt + arrastrar"),
-    ("An effect is left out", "Se ha dejado fuera un efecto"),
     ("Analyse loudness", "Analizar sonoridad"),
     ("Appearance", "Apariencia"),
     ("Applies the next time Onda starts.", "Se aplica la próxima vez que se abra Onda."),
@@ -187,6 +187,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Ping-pong", "Ping-pong"),
     ("Pitch", "Tono"),
     ("Play / pause", "Reproducir o pausar"),
+    ("Plug-in", "Plugin"),
     ("Plug-ins", "Plugins"),
     ("Pointer", "Puntero"),
     ("Pre-delay", "Retardo previo"),

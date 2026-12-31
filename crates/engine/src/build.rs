@@ -5,13 +5,15 @@ use std::collections::HashSet;
 
 use onda_dsp::{Effect, EffectKind, ParamInfo, ParamScale, create};
 use onda_project::{
-    Content, Device, Id, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind, is_external,
+    Content, Device, Id, InstrumentKind, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind,
+    is_external,
 };
 
 use crate::{
     CHUNK, ClipPlayer, Curve, Engine, EngineError, Externals, Feed, Lag, Level, MediaPool,
     NoteEvent, Slot, SlotKind, Strip, groups,
-    instruments::{Instrument, instrument_params},
+    instruments::instrument_params,
+    source::{PluginSource, Source},
     surround::{Panner, Position},
 };
 
@@ -46,6 +48,12 @@ impl Engine {
                 .iter()
                 .flat_map(|t| &t.inserts)
                 .map(|d| d.id)
+                .chain(
+                    tracks
+                        .iter()
+                        .filter(|t| t.instrument.as_ref().is_some_and(|i| i.plugin.is_some()))
+                        .map(|t| t.id),
+                )
                 .collect();
             externals.keep(&devices);
         }
@@ -234,10 +242,31 @@ fn strip(
     // At the same sample, releases come before new notes.
     events.sort_by_key(|e| (e.at, e.velocity != 0));
 
-    let instrument = track.instrument.as_ref().map(|i| {
-        let sample = i.media.and_then(|id| media.get(&id).cloned());
-        Instrument::new(i.kind, &i.params, sample, rate as f32)
-    });
+    // A plug-in instrument's settings, to find the ones that are automated.
+    let mut controls = Vec::new();
+    let instrument = match &track.instrument {
+        None => None,
+        Some(i) if i.kind == InstrumentKind::Clap => {
+            let externals: Option<&mut dyn Externals> = match externals {
+                Some(ref mut e) => Some(&mut **e),
+                None => None,
+            };
+            match external_instrument(project, track, i, externals) {
+                Ok((source, params)) => {
+                    controls = params;
+                    Some(source)
+                }
+                Err(why) => {
+                    missing.push((track.id, why));
+                    None
+                }
+            }
+        }
+        Some(i) => {
+            let sample = i.media.and_then(|id| media.get(&id).cloned());
+            Some(Source::own(i.kind, &i.params, sample, rate as f32))
+        }
+    };
 
     let mut slots = Vec::new();
     for device in track.inserts.iter().filter(|d| d.enabled) {
@@ -291,6 +320,16 @@ fn strip(
         .instrument
         .as_ref()
         .map(|i| {
+            if i.kind == InstrumentKind::Clap {
+                return controls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(n, id)| {
+                        let target = Target::Instrument(id.clone());
+                        Some((n, curve(project, track, &target)?))
+                    })
+                    .collect();
+            }
             instrument_params(i.kind)
                 .iter()
                 .enumerate()
@@ -390,12 +429,49 @@ fn external_slot(
     })
 }
 
+/// The track's plug-in instrument, and the ids of its settings in order.
+fn external_instrument(
+    project: &Project,
+    track: &Track,
+    instrument: &onda_project::Instrument,
+    externals: Option<&mut dyn Externals>,
+) -> Result<(Source, Vec<String>), String> {
+    let kind = instrument.plugin.clone().unwrap_or_default();
+    let externals = externals.ok_or_else(|| format!("the plug-in {kind:?} cannot be used here"))?;
+    let params = externals
+        .describe(&kind)
+        .map(|d| d.params.to_vec())
+        .ok_or_else(|| format!("the plug-in {kind:?} is not installed"))?;
+    let device = Device {
+        id: track.id,
+        kind: kind.clone(),
+        enabled: true,
+        params: instrument.params.clone(),
+    };
+    let player = externals.play(&device, project.sample_rate)?;
+    let ranges = params.iter().map(|p| (p.min, p.max)).collect();
+    let values = params
+        .iter()
+        .map(|p| p.clamp(device.params.get(&p.id).copied().unwrap_or(p.default)))
+        .collect();
+    Ok((
+        Source::Plugin(Box::new(PluginSource::new(kind, player, ranges, values))),
+        params.into_iter().map(|p| p.id).collect(),
+    ))
+}
+
 /// Delay the shorter paths so everything reaching a strip is in time. Returns the total latency.
 fn compensate(strips: &mut [Strip]) -> usize {
     let mut input = vec![0usize; strips.len()];
     let mut output = vec![0usize; strips.len()];
     for (i, strip) in strips.iter().enumerate() {
-        let own: usize = strip.slots.iter().map(|s| s.effect.latency()).sum();
+        let instrument = strip.instrument.as_ref().map_or(0, Source::latency);
+        let own = instrument
+            + strip
+                .slots
+                .iter()
+                .map(|s| s.effect.latency())
+                .sum::<usize>();
         let out = input.get(i).copied().unwrap_or(0) + own;
         if let Some(o) = output.get_mut(i) {
             *o = out;

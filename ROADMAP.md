@@ -17,12 +17,12 @@ Where each of those stands:
 | MIDI | piano roll and files work; no keyboard input or controllers |
 | Notation | a score of every instrument track and MusicXML export; no editing on the page, printing, voices, dynamics or lyrics |
 | Scripting and AI | scripts of commands, an MCP server and an assistant in the app; no programming language, and no real provider tried |
-| CLAP, VST3, AU | CLAP effects in the app and the command line, each in its own process; no instruments, plug-in state or plug-in windows; VST3 and AU not started |
+| CLAP, VST3, AU | CLAP effects and instruments in the app and the command line, each in its own process; no plug-in state or plug-in windows; VST3 and AU not started |
 | Video | not started |
 
 Next, in this order:
 
-1. **Plug-ins:** CLAP instruments, saved state and a scan cache; then VST3 (after a licence review) and AU (needs macOS).
+1. **Plug-ins:** saved CLAP state and a scan cache; then VST3 (after a licence review) and AU (needs macOS).
 2. **Trust on real hardware:** playback and recording on Linux, macOS and Windows; record to disk;
    compensate the recording latency; choose devices and buffer size.
 3. **Editing and time:** crossfades, takes, comping, warp markers, groups, MIDI keyboard input.

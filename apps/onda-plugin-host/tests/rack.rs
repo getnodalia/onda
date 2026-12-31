@@ -10,7 +10,8 @@ use onda_engine::{Engine, Externals, MediaPool, RenderOptions, render, render_wi
 use onda_media::AudioData;
 use onda_plugins::{Rack, Scan, Scanned, describe};
 use onda_project::{
-    AudioClip, Clip, Content, Device, Lane, MediaRef, Point, Project, Target, Track, TrackKind,
+    AudioClip, Clip, Content, Device, Instrument, InstrumentKind, Lane, MediaRef, MidiClip, Note,
+    Point, Project, Target, Track, TrackKind,
 };
 use onda_time::Tick;
 
@@ -227,4 +228,77 @@ fn a_scanned_rack_looks_for_plugins_when_one_is_asked_about() {
     let dry = render(&dry, &pool, RenderOptions::default()).unwrap();
     assert!((mix.channels[0][100] - dry.channels[0][100] * 0.5).abs() < 1e-6);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// An instrument track playing `kind`, with one note from `from` to `to` samples.
+fn played(kind: &str, from: u64, to: u64) -> Project {
+    let mut project = Project::new("test", 48_000);
+    let (track, clip) = (project.allocate_id(), project.allocate_id());
+    let mut one = Track::new(track, "Keys", TrackKind::Instrument, [0; 3]);
+    one.instrument = Some(Instrument {
+        kind: InstrumentKind::Clap,
+        plugin: Some(kind.into()),
+        ..Instrument::default()
+    });
+    let start = project.tempo.tick_at(from, 48_000);
+    let end = project.tempo.tick_at(to, 48_000);
+    one.clips.push(Clip {
+        id: clip,
+        name: String::new(),
+        start: 0,
+        muted: false,
+        content: Content::Midi(MidiClip {
+            length: end * 2,
+            notes: vec![Note {
+                start,
+                length: end - start,
+                pitch: 60,
+                velocity: 127,
+            }],
+        }),
+    });
+    project.tracks.push(one);
+    project
+}
+
+#[test]
+fn an_instrument_plug_in_plays_its_notes_on_their_samples() {
+    let project = played(TONE, 4_800, 14_400);
+    let mut rack = Rack::offline(host().to_path_buf(), &scan());
+    let out = offline(&project, &MediaPool::new(), &mut rack).unwrap();
+    let left = &out.channels[0];
+    let level = left[6_000];
+    assert!(level > 0.5, "{level}");
+    for (i, &x) in left.iter().enumerate().take(20_000) {
+        let held = (4_800..14_400).contains(&i);
+        assert_eq!(x, if held { level } else { 0.0 }, "sample {i}");
+    }
+    assert!(rack.failures().is_empty());
+
+    // An effect is not an instrument.
+    let wrong = played(GAIN, 4_800, 14_400);
+    let error = offline(&wrong, &MediaPool::new(), &mut rack).unwrap_err();
+    assert!(error.contains("not an instrument"), "{error}");
+}
+
+#[test]
+fn an_instrument_plug_in_plays_live_and_stops_with_the_transport() {
+    let project = played(TONE, 2_400, 480_000);
+    let mut rack = Rack::live(host().to_path_buf(), &scan());
+    let mut engine = Engine::with_externals(&project, &MediaPool::new(), Some(&mut rack)).unwrap();
+    assert!(engine.missing().is_empty());
+    let out = play(&mut engine, 8_000);
+    let level = out[4_000];
+    assert!(level > 0.5, "{level}");
+    assert!(out[..2_400].iter().all(|&x| x == 0.0));
+    assert!(out[2_400..8_000].iter().all(|&x| x == level));
+    // Stopped, the held note is let go.
+    engine.stop();
+    let (mut left, mut right) = ([0.0; 256], [0.0; 256]);
+    for _ in 0..80 {
+        engine.process(&mut left, &mut right);
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    assert!(left.iter().all(|&x| x == 0.0), "{}", left[0]);
+    assert!(rack.failures().is_empty());
 }

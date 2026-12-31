@@ -66,6 +66,7 @@ pub(crate) fn instrument(kind: InstrumentKind) -> &'static str {
         InstrumentKind::Sampler => "sampler",
         InstrumentKind::Drums => "drum-pads",
         InstrumentKind::Fm => "sine-wave",
+        InstrumentKind::Clap => "synth",
     }
 }
 

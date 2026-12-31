@@ -7,8 +7,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use onda_engine::Externals;
 use onda_plugins::{Rack, Scan};
-use onda_project::{CLAP_PREFIX, Id, is_external};
+use onda_project::{CLAP_PREFIX, Id, Instrument, is_external};
 
+use crate::browser::instrument_name;
 use crate::i18n::Lang;
 use crate::mixer::kind_name;
 
@@ -85,8 +86,29 @@ pub(crate) fn device_name(lang: Lang, plugins: Option<&dyn Externals>, kind: &st
     )
 }
 
-/// The plug-in effects, `(kind, name)`, whose name has `needle`; instruments cannot be used yet.
+/// What a track's instrument is called.
+pub(crate) fn instrument_label(
+    lang: Lang,
+    plugins: Option<&dyn Externals>,
+    instrument: &Instrument,
+) -> String {
+    match &instrument.plugin {
+        Some(kind) => device_name(lang, plugins, kind),
+        None => instrument_name(lang, instrument.kind).to_owned(),
+    }
+}
+
+/// The plug-in effects, `(kind, name)`, whose name has `needle`.
 pub(crate) fn effects(plugins: Option<&dyn Externals>, needle: &str) -> Vec<(String, String)> {
+    named(plugins, needle, false)
+}
+
+/// The plug-in instruments, `(kind, name)`, whose name has `needle`.
+pub(crate) fn instruments(plugins: Option<&dyn Externals>, needle: &str) -> Vec<(String, String)> {
+    named(plugins, needle, true)
+}
+
+fn named(plugins: Option<&dyn Externals>, needle: &str, instrument: bool) -> Vec<(String, String)> {
     let Some(plugins) = plugins else {
         return Vec::new();
     };
@@ -96,7 +118,7 @@ pub(crate) fn effects(plugins: Option<&dyn Externals>, needle: &str) -> Vec<(Str
         .into_iter()
         .filter_map(|kind| {
             let found = plugins.describe(&kind)?;
-            (!found.instrument && found.name.to_lowercase().contains(&needle))
+            (found.instrument == instrument && found.name.to_lowercase().contains(&needle))
                 .then(|| (kind, found.name.to_owned()))
         })
         .collect()
@@ -139,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn a_device_is_named_and_only_effects_are_offered() {
+    fn a_device_is_named_and_effects_and_instruments_are_offered_apart() {
         let lang = Lang::En;
         let two: Option<&dyn Externals> = Some(&Two);
         assert_eq!(device_name(lang, two, "clap:a.comp"), "Glue Compressor");
@@ -149,6 +171,17 @@ mod tests {
         assert_eq!(effects(two, "").len(), 1);
         assert!(effects(two, "synth").is_empty());
         assert!(effects(None, "").is_empty());
+        assert_eq!(
+            instruments(two, "big"),
+            [("clap:a.synth".into(), "Big Synth".into())]
+        );
+        let played = Instrument {
+            plugin: Some("clap:a.synth".into()),
+            kind: onda_project::InstrumentKind::Clap,
+            ..Instrument::default()
+        };
+        assert_eq!(instrument_label(lang, two, &played), "Big Synth");
+        assert_eq!(instrument_label(lang, two, &Instrument::default()), "Synth");
     }
 
     #[test]

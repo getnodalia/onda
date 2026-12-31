@@ -14,11 +14,11 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use onda_dsp::Effect;
-use onda_engine::{Description, ExternalParam, Externals};
+use onda_engine::{Description, ExternalParam, Externals, Player};
 use onda_project::{CLAP_PREFIX, Device, Id};
 
 use crate::client::Client;
-use crate::protocol::{Change, MAX_EVENTS, Reply, Request};
+use crate::protocol::{Change, MAX_EVENTS, Note, Reply, Request};
 use crate::queue::{Queue, frame, samples};
 use crate::{PluginReport, Scan};
 
@@ -54,7 +54,8 @@ impl Plugin {
             .iter()
             .map(|p| ExternalParam {
                 id: p.id.to_string(),
-                name: if p.module.is_empty() {
+                // Some plug-ins repeat the parameter's name as its group.
+                name: if p.module.is_empty() || p.module.eq_ignore_ascii_case(&p.name) {
                     p.name.clone()
                 } else {
                     format!("{}/{}", p.module, p.name)
@@ -125,6 +126,7 @@ fn process(
     client: &mut Client,
     steady_time: u64,
     changes: Vec<Change>,
+    notes: Vec<Note>,
     left: Vec<f32>,
     right: Vec<f32>,
 ) -> Result<(Vec<f32>, Vec<f32>), String> {
@@ -132,6 +134,7 @@ fn process(
     let request = Request::Process {
         steady_time,
         changes,
+        notes,
         left,
         right,
     };
@@ -153,6 +156,7 @@ struct Offline {
     output: (Vec<f32>, Vec<f32>),
     at: usize,
     changes: Vec<Change>,
+    notes: Vec<Note>,
     steady_time: u64,
     latency: usize,
     tail: usize,
@@ -165,10 +169,12 @@ impl Offline {
             return;
         };
         let changes = std::mem::take(&mut self.changes);
+        let notes = std::mem::take(&mut self.notes);
         match process(
             client,
             self.steady_time,
             changes,
+            notes,
             self.input.0.clone(),
             self.input.1.clone(),
         ) {
@@ -240,11 +246,27 @@ impl Effect for Offline {
     }
 }
 
+impl Player for Offline {
+    fn note(&mut self, pitch: u8, velocity: u8) {
+        if self.notes.len() < MAX_EVENTS {
+            self.notes.push(Note {
+                time: self.at as u32,
+                key: pitch,
+                velocity,
+            });
+        }
+    }
+}
+
+/// Marks an item of [`Io::changes`] as a key rather than a control's value.
+const NOTE: u64 = 1 << 63;
+
 /// What the audio thread, the interface and the worker share.
 struct Io {
     input: Queue,
     output: Queue,
-    /// Values set by the audio thread: the input frame they belong to, then control and value.
+    /// Values set and keys pressed by the audio thread: the input frame they belong to, then
+    /// control and value, or [`NOTE`], key and velocity.
     changes: Queue,
     /// Values set by the interface.
     asked: Mutex<Vec<Change>>,
@@ -338,6 +360,14 @@ impl Effect for Live {
     }
 }
 
+impl Player for Live {
+    fn note(&mut self, pitch: u8, velocity: u8) {
+        let io = &self.voice.io;
+        let item = NOTE | u64::from(pitch) << 8 | u64::from(velocity);
+        io.changes.push([io.pushed.load(Ordering::Relaxed), item]);
+    }
+}
+
 /// Move blocks between the queues and the host until the voice is dropped.
 fn work(io: &Io, start: Start, numbers: &[u32], failures: &Failures) {
     // Loading may take seconds: the sound goes through unchanged meanwhile.
@@ -385,16 +415,29 @@ fn work(io: &Io, start: Start, numbers: &[u32], failures: &Failures) {
         let end = consumed + left.len() as u64;
         // Until the host is running, the values stay queued.
         let mut changes = Vec::new();
+        let mut notes = Vec::new();
         if client.is_some() {
             changes = std::mem::take(&mut *io.asked.lock().unwrap_or_else(PoisonError::into_inner));
             while changes.len() < MAX_EVENTS
+                && notes.len() < MAX_EVENTS
                 && let Some([at, change]) = io.changes.peek()
                 && at < end
             {
                 io.changes.pop();
-                if let Some(&id) = numbers.get((change >> 32) as usize) {
+                let time = at.saturating_sub(consumed) as u32;
+                if change & NOTE != 0 {
+                    let (key, velocity) = ((change >> 8) as u8, change as u8);
+                    // A key pressed while the plug-in was still loading is too late to sound.
+                    if velocity == 0 || at >= consumed {
+                        notes.push(Note {
+                            time,
+                            key,
+                            velocity,
+                        });
+                    }
+                } else if let Some(&id) = numbers.get((change >> 32) as usize) {
                     changes.push(Change {
-                        time: at.saturating_sub(consumed) as u32,
+                        time,
                         id,
                         value: f64::from(f32::from_bits(change as u32)),
                     });
@@ -402,7 +445,14 @@ fn work(io: &Io, start: Start, numbers: &[u32], failures: &Failures) {
             }
         }
         if let Some(running) = &mut client {
-            match process(running, consumed, changes, left.clone(), right.clone()) {
+            match process(
+                running,
+                consumed,
+                changes,
+                notes,
+                left.clone(),
+                right.clone(),
+            ) {
                 Ok(out) => (left, right) = out,
                 Err(e) => {
                     record(failures, format!("{name}: {e}"));
@@ -478,6 +528,45 @@ fn start(host: &std::path::Path, plugin: &Plugin, device: &Device, rate: u32) ->
             values: plugin.values(device),
         },
     }
+}
+
+fn live(
+    voices: &mut HashMap<(Id, usize), Arc<Voice>>,
+    failures: &Failures,
+    host: &std::path::Path,
+    plugin: &Plugin,
+    device: &Device,
+    rate: u32,
+    group: usize,
+) -> Live {
+    let start = start(host, plugin, device, rate);
+    Live {
+        voice: voice(voices, failures, plugin, start, device, rate, group),
+        latency: LEAD + plugin.latency_at(rate),
+    }
+}
+
+fn offline(
+    failures: &Failures,
+    host: &std::path::Path,
+    plugin: &Plugin,
+    device: &Device,
+    rate: u32,
+) -> Result<Offline, String> {
+    Ok(Offline {
+        client: Some(start(host, plugin, device, rate).run()?),
+        name: plugin.name.clone(),
+        numbers: plugin.numbers.clone(),
+        failures: failures.clone(),
+        input: (vec![0.0; BLOCK], vec![0.0; BLOCK]),
+        output: (vec![0.0; BLOCK], vec![0.0; BLOCK]),
+        at: 0,
+        changes: Vec::new(),
+        notes: Vec::new(),
+        steady_time: 0,
+        latency: BLOCK + plugin.latency_at(rate),
+        tail: rate as usize * TAIL_SECONDS,
+    })
 }
 
 /// The running instance for one group of a device, started if it is not already.
@@ -565,45 +654,62 @@ impl Externals for Rack {
             .ok_or_else(|| format!("the plug-in {:?} is not installed", device.kind))?;
         if plugin.instrument {
             return Err(format!(
-                "{} is an instrument, and instruments cannot be used yet",
+                "{} is an instrument: it goes on an instrument track, not among the effects",
                 plugin.name
             ));
         }
-        let latency = plugin.latency_at(sample_rate);
-        let tail = sample_rate as usize * TAIL_SECONDS;
         let mut effects: Vec<Box<dyn Effect>> = Vec::with_capacity(groups);
         for group in 0..groups {
-            let start = start(&self.host, plugin, device, sample_rate);
-            if self.live {
-                effects.push(Box::new(Live {
-                    voice: voice(
-                        &mut self.voices,
-                        &self.failures,
-                        plugin,
-                        start,
-                        device,
-                        sample_rate,
-                        group,
-                    ),
-                    latency: LEAD + latency,
-                }));
-                continue;
-            }
-            effects.push(Box::new(Offline {
-                client: Some(start.run()?),
-                name: plugin.name.clone(),
-                numbers: plugin.numbers.clone(),
-                failures: self.failures.clone(),
-                input: (vec![0.0; BLOCK], vec![0.0; BLOCK]),
-                output: (vec![0.0; BLOCK], vec![0.0; BLOCK]),
-                at: 0,
-                changes: Vec::new(),
-                steady_time: 0,
-                latency: BLOCK + latency,
-                tail,
-            }));
+            effects.push(if self.live {
+                Box::new(live(
+                    &mut self.voices,
+                    &self.failures,
+                    &self.host,
+                    plugin,
+                    device,
+                    sample_rate,
+                    group,
+                ))
+            } else {
+                Box::new(offline(
+                    &self.failures,
+                    &self.host,
+                    plugin,
+                    device,
+                    sample_rate,
+                )?)
+            });
         }
         Ok(effects)
+    }
+
+    fn play(&mut self, device: &Device, sample_rate: u32) -> Result<Box<dyn Player>, String> {
+        let plugin = self
+            .plugins
+            .get(&device.kind)
+            .ok_or_else(|| format!("the plug-in {:?} is not installed", device.kind))?;
+        if !plugin.instrument {
+            return Err(format!("{} is not an instrument", plugin.name));
+        }
+        Ok(if self.live {
+            Box::new(live(
+                &mut self.voices,
+                &self.failures,
+                &self.host,
+                plugin,
+                device,
+                sample_rate,
+                0,
+            ))
+        } else {
+            Box::new(offline(
+                &self.failures,
+                &self.host,
+                plugin,
+                device,
+                sample_rate,
+            )?)
+        })
     }
 
     fn keep(&mut self, devices: &[Id]) {
@@ -657,6 +763,14 @@ impl Externals for Scanned {
         self.rack();
         match self.rack.get_mut() {
             Some(rack) => rack.open(device, sample_rate, groups),
+            None => Err("plug-ins could not be listed".to_owned()),
+        }
+    }
+
+    fn play(&mut self, device: &Device, sample_rate: u32) -> Result<Box<dyn Player>, String> {
+        self.rack();
+        match self.rack.get_mut() {
+            Some(rack) => rack.play(device, sample_rate),
             None => Err("plug-ins could not be listed".to_owned()),
         }
     }

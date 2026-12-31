@@ -28,6 +28,10 @@ pub const CLAP_CORE_EVENT_SPACE_ID: u16 = 0;
 pub const CLAP_EVENT_NOTE_ON: u16 = 0;
 pub const CLAP_EVENT_NOTE_OFF: u16 = 1;
 pub const CLAP_EVENT_PARAM_VALUE: u16 = 5;
+pub const CLAP_EVENT_MIDI: u16 = 10;
+
+pub const CLAP_NOTE_DIALECT_CLAP: u32 = 1 << 0;
+pub const CLAP_NOTE_DIALECT_MIDI: u32 = 1 << 1;
 
 pub const CLAP_PARAM_IS_STEPPED: u32 = 1 << 0;
 pub const CLAP_PARAM_IS_HIDDEN: u32 = 1 << 2;
@@ -185,6 +189,14 @@ pub struct clap_event_note {
     pub channel: i16,
     pub key: i16,
     pub velocity: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct clap_event_midi {
+    pub header: clap_event_header,
+    pub port_index: u16,
+    pub data: [u8; 3],
 }
 
 #[repr(C)]

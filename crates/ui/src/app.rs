@@ -431,7 +431,7 @@ impl App {
                 if !self.plugins.searching()
                     && let Some(why) = self.plugins.news(engine.missing())
                 {
-                    let left = self.lang().tr("An effect is left out");
+                    let left = self.lang().tr("A plug-in is left out");
                     self.fail(format!("{left}: {why}"));
                 }
                 Some(engine)

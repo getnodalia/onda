@@ -10,6 +10,7 @@ mod external;
 mod instruments;
 mod live;
 mod render;
+mod source;
 mod surround;
 
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use onda_time::TempoMap;
 
 use crate::surround::{Matrix, Panner, Position};
 
-pub use external::{Description, ExternalParam, Externals};
+pub use external::{Description, ExternalParam, Externals, Player};
 pub use instruments::{VOICES, instrument_params};
 pub use live::{Controller, Processor, live};
 pub use render::{RenderOptions, render, render_with};
@@ -276,7 +277,7 @@ pub(crate) struct Strip {
     pub clips: Vec<ClipPlayer>,
     pub events: Vec<NoteEvent>,
     pub next_event: usize,
-    pub instrument: Option<instruments::Instrument>,
+    pub instrument: Option<source::Source>,
     /// Automated instrument settings, by their index.
     pub instrument_curves: Vec<(usize, Curve)>,
     pub slots: Vec<Slot>,

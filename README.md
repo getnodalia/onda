@@ -35,19 +35,20 @@ engine. In early development; there is no release yet.
   edits it through the same commands, one undo step per request. Agents that speak MCP can do the
   same: `onda --mcp` on the open window, once allowed in Preferences, or `onda-cli mcp song.ond`
   with no window. Neither can open, save over or delete files of their choosing.
-- **CLAP effects:** Onda finds the installed CLAP plug-ins when it opens. Add one from the browser
-  or the device rack, search and move its settings, automate them; playback and exports go through
-  it. `onda-cli` does the same with no window (`onda-cli plugins` lists them). Each one runs in a
+- **CLAP effects and instruments:** Onda finds the installed CLAP plug-ins when it opens. Add an
+  effect from the browser or the device rack, or play an instrument track with a plug-in
+  instrument; search and move their settings, automate them; playback and exports go through them.
+  `onda-cli` does the same with no window (`onda-cli plugins` lists them). Each one runs in a
   process of its own: one that crashes is bypassed while playing and fails an export, and never
-  takes Onda with it. Plug-in instruments, saved plug-in state and the plug-ins' own windows are not
-  there, and they have not been heard on real hardware.
+  takes Onda with it. Saved plug-in state and the plug-ins' own windows are not there, and they have
+  not been heard on real hardware.
 - **Headless:** `onda-cli` runs every edit command, renders, converts and measures.
 
 The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No plug-in instruments, saved plug-in state or plug-in windows (CLAP effects only; VST3, AU
+No saved plug-in state or plug-in windows (CLAP only; VST3, AU
 and LV2 not at all), no video, no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
 master's automation can only be written from the command line. A score cannot be edited on the page,
 printed or given dynamics, lyrics or voices. A script is a list of commands, with no loops or

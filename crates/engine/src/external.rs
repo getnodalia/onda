@@ -37,6 +37,13 @@ pub struct Description<'a> {
     pub instrument: bool,
 }
 
+/// A running plug-in instrument. It takes notes and makes sound: [`Effect::process`] is given
+/// silence.
+pub trait Player: Effect {
+    /// Start a note `velocity` loud, or end it when `velocity` is 0, at the next sample processed.
+    fn note(&mut self, pitch: u8, velocity: u8);
+}
+
 /// Where plug-ins come from.
 pub trait Externals {
     /// What a kind of device is, or `None` if there is no such plug-in.
@@ -54,7 +61,17 @@ pub trait Externals {
         groups: usize,
     ) -> Result<Vec<Box<dyn Effect>>, String>;
 
-    /// Only these devices are in the project now; anything running for others can be closed.
+    /// A running instrument, already set to the device's settings; the device stands for the
+    /// instrument of the track whose id it has. Returns why it cannot run otherwise.
+    fn play(&mut self, device: &Device, _sample_rate: u32) -> Result<Box<dyn Player>, String> {
+        Err(format!(
+            "the plug-in {:?} cannot be used as an instrument here",
+            device.kind
+        ))
+    }
+
+    /// Only these devices and plug-in instruments (by their track's id) are in the project now;
+    /// anything running for others can be closed.
     fn keep(&mut self, _devices: &[Id]) {}
 
     /// What has gone wrong in effects already open, since the last call.

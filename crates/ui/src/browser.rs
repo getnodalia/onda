@@ -25,6 +25,7 @@ pub(crate) fn instrument_name(lang: Lang, kind: InstrumentKind) -> &'static str 
         InstrumentKind::Sampler => lang.tr("Sampler"),
         InstrumentKind::Drums => lang.tr("Drums"),
         InstrumentKind::Fm => lang.tr("FM synth"),
+        InstrumentKind::Clap => lang.tr("Plug-in"),
     }
 }
 
@@ -34,6 +35,7 @@ pub(crate) fn instrument_key(kind: InstrumentKind) -> &'static str {
         InstrumentKind::Sampler => "sampler",
         InstrumentKind::Drums => "drums",
         InstrumentKind::Fm => "fm",
+        InstrumentKind::Clap => "clap",
     }
 }
 
@@ -123,7 +125,8 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
             .copied()
             .filter(|&k| matches(instrument_name(lang, k)))
             .collect();
-        if !instruments.is_empty() {
+        let played = plugins::instruments(known.as_deref().map(|p| p as &dyn Externals), &needle);
+        if !instruments.is_empty() || !played.is_empty() {
             section(ui, &palette, lang.tr("Instruments"));
             for kind in instruments {
                 if row(
@@ -138,6 +141,14 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                         "track.add",
                         json!({ "kind": "instrument", "instrument": instrument_key(kind),
                                 "name": instrument_name(lang, kind) }),
+                    );
+                }
+            }
+            for (kind, name) in &played {
+                if row(ui, &palette, icons::instrument(InstrumentKind::Clap), name).clicked() {
+                    s.run(
+                        "track.add",
+                        json!({ "kind": "instrument", "instrument": kind, "name": name }),
                     );
                 }
             }

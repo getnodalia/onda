@@ -2,13 +2,15 @@
 //! The editor under the timeline: the piano roll of a clip, or the devices of a track as a rack of
 //! knobs.
 
+use std::collections::BTreeMap;
+
 use egui::{Align, Frame, Layout, Margin, RichText, ScrollArea, Ui, vec2};
 use nodalia_theme::Palette;
 use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::color;
 use onda_dsp::{EffectKind, ParamInfo, ParamScale};
 use onda_engine::instrument_params;
-use onda_engine::{ExternalParam, Externals};
+use onda_engine::{Description, ExternalParam, Externals};
 use onda_project::{Device, Id, InstrumentKind, Track, is_external};
 use serde_json::{Value, json};
 
@@ -20,7 +22,7 @@ use crate::icons::{self, Ink};
 use crate::inspector::param_name;
 use crate::knob::{self, Range};
 use crate::mixer::kind_name;
-use crate::plugins::{device_name, effects};
+use crate::plugins::{device_name, effects, instrument_label, instruments};
 use crate::shared::{Action, Shared};
 use crate::widgets::{icon_button, is_dark};
 
@@ -347,13 +349,16 @@ fn instrument_card(ui: &mut Ui, palette: &Palette, lang: Lang, s: &Shared, track
     let Some(instrument) = &track.instrument else {
         return;
     };
+    let known = s.model.borrow().plugins.clone();
+    let plugins = known.as_deref().map(|p| p as &dyn Externals);
+    let played = instruments(plugins, "");
     card(ui, palette, |ui| {
         ui.horizontal(|ui| {
             icon_label(
                 ui,
                 palette,
                 icons::instrument(instrument.kind),
-                instrument_name(lang, instrument.kind),
+                &instrument_label(lang, plugins, instrument),
             );
             ui.add_space(8.0);
             for kind in InstrumentKind::ALL {
@@ -375,8 +380,40 @@ fn instrument_card(ui: &mut Ui, palette: &Palette, lang: Lang, s: &Shared, track
                     );
                 }
             }
+            if !played.is_empty() {
+                egui::ComboBox::from_id_salt(("onda_instrument_plugin", track.id))
+                    .width(90.0)
+                    .selected_text(lang.tr("Plug-in"))
+                    .show_ui(ui, |ui| {
+                        for (kind, name) in &played {
+                            let chosen = instrument.plugin.as_ref() == Some(kind);
+                            if ui.selectable_label(chosen, name).clicked() && !chosen {
+                                s.run("instrument.set", json!({ "track": track.id, "kind": kind }));
+                            }
+                        }
+                    });
+            }
         });
         let id = track.id;
+        if let Some(kind) = &instrument.plugin {
+            let found = plugins.and_then(|p| p.describe(kind));
+            plugin_controls(
+                ui,
+                palette,
+                lang,
+                s,
+                found,
+                &instrument.params,
+                id,
+                |param, value| {
+                    (
+                        "instrument.set",
+                        json!({ "track": id, "param": param, "value": value }),
+                    )
+                },
+            );
+            return;
+        }
         knobs(
             ui,
             palette,
@@ -466,7 +503,23 @@ fn effect_card(
         });
         if is_external(&device.kind) {
             ui.add_enabled_ui(device.enabled, |ui| {
-                plugin_controls(ui, palette, lang, s, plugins, device);
+                let found = plugins.and_then(|p| p.describe(&device.kind));
+                let id = device.id;
+                plugin_controls(
+                    ui,
+                    palette,
+                    lang,
+                    s,
+                    found,
+                    &device.params,
+                    id,
+                    |param, value| {
+                        (
+                            "device.set",
+                            json!({ "device": id, "param": param, "value": value }),
+                        )
+                    },
+                );
             });
             return;
         }
@@ -494,16 +547,20 @@ fn effect_card(
 }
 
 /// The settings of a plug-in as a list to search and slide: there can be hundreds.
+#[allow(clippy::too_many_arguments)]
 fn plugin_controls(
     ui: &mut Ui,
     palette: &Palette,
     lang: Lang,
     s: &Shared,
-    plugins: Option<&dyn Externals>,
-    device: &Device,
+    found: Option<Description<'_>>,
+    values: &BTreeMap<String, f32>,
+    // The device or the track, to tell the cards apart.
+    owner: Id,
+    run: impl Fn(&str, f32) -> (&'static str, Value),
 ) {
     ui.set_width(330.0);
-    let Some(found) = plugins.and_then(|p| p.describe(&device.kind)) else {
+    let Some(found) = found else {
         ui.label(
             RichText::new(lang.tr("This plug-in is not installed here."))
                 .color(color(palette.text_secondary)),
@@ -513,7 +570,7 @@ fn plugin_controls(
     let needle = filter_box(
         ui,
         palette,
-        ("onda_plugin_settings", device.id),
+        ("onda_plugin_settings", owner),
         lang.tr("Find a setting"),
     );
     let shown: Vec<&ExternalParam> = found
@@ -522,7 +579,7 @@ fn plugin_controls(
         .filter(|p| p.name.to_lowercase().contains(&needle))
         .collect();
     ScrollArea::vertical()
-        .id_salt(("onda_plugin_params", device.id))
+        .id_salt(("onda_plugin_params", owner))
         .auto_shrink([false, false])
         .show_rows(
             ui,
@@ -530,6 +587,11 @@ fn plugin_controls(
             shown.len(),
             |ui, range| {
                 ui.spacing_mut().slider_width = 100.0;
+                // The card is sunken, and in the light theme the usual control
+                // fill is the same colour: rails and value boxes need their own.
+                let inactive = &mut ui.visuals_mut().widgets.inactive;
+                inactive.bg_fill = color(palette.surface_raised);
+                inactive.weak_bg_fill = color(palette.surface_raised);
                 for param in shown.get(range).unwrap_or_default() {
                     ui.horizontal(|ui| {
                         ui.allocate_ui_with_layout(
@@ -544,11 +606,7 @@ fn plugin_controls(
                                 .on_hover_text(&param.name);
                             },
                         );
-                        let current = device
-                            .params
-                            .get(&param.id)
-                            .copied()
-                            .unwrap_or(param.default);
+                        let current = values.get(&param.id).copied().unwrap_or(param.default);
                         let mut value = current;
                         let response = if param.stepped && param.max - param.min == 1.0 {
                             // Two whole values: a switch.
@@ -559,7 +617,7 @@ fn plugin_controls(
                             .fill(color(if on {
                                 palette.selection_bg
                             } else {
-                                palette.control_bg
+                                palette.surface_raised
                             }))
                             .min_size(vec2(52.0, 22.0));
                             let mut response = ui.add(button);
@@ -569,7 +627,11 @@ fn plugin_controls(
                             }
                             response
                         } else {
-                            let mut slider = egui::Slider::new(&mut value, param.min..=param.max);
+                            let mut slider = nodalia_theme::slider::Slider::new(
+                                &mut value,
+                                param.min..=param.max,
+                            )
+                            .height(20.0);
                             if param.stepped {
                                 slider = slider.step_by(1.0);
                             }
@@ -579,10 +641,8 @@ fn plugin_controls(
                             s.push(Action::BeginGesture);
                         }
                         if response.changed() && value != current {
-                            s.run(
-                                "device.set",
-                                json!({ "device": device.id, "param": param.id, "value": value }),
-                            );
+                            let (command, params) = run(&param.id, value);
+                            s.run(command, params);
                         }
                         if response.drag_stopped() {
                             s.push(Action::EndGesture);

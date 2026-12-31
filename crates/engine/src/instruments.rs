@@ -73,6 +73,7 @@ pub fn instrument_params(kind: InstrumentKind) -> &'static [ParamInfo] {
         InstrumentKind::Sampler => &SAMPLER,
         InstrumentKind::Drums => &DRUMS,
         InstrumentKind::Fm => &FM,
+        InstrumentKind::Clap => &[],
     }
 }
 
@@ -267,6 +268,7 @@ impl Instrument {
             InstrumentKind::Sampler => self.render_sampler(left, right),
             InstrumentKind::Drums => self.render_drums(left, right),
             InstrumentKind::Fm => self.render_fm(left, right),
+            InstrumentKind::Clap => {}
         }
     }
 

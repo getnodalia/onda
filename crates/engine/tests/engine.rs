@@ -213,6 +213,7 @@ fn reloading_the_project_keeps_what_was_sounding() {
         kind: InstrumentKind::Synth,
         params: Default::default(),
         media: None,
+        plugin: None,
     });
     track.inserts.push(Device {
         id: reverb,

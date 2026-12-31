@@ -36,7 +36,8 @@ crates/engine ───────┘
   over a local socket with a one-time token. Offline, the renderer waits for each block. Live, the
   audio thread only moves samples through lock-free queues that a worker thread serves, 2048 samples
   behind (made up by delay compensation); a plug-in that crashes or stops answering is bypassed. A
-  project names a plug-in by its identifier, never by a file path.
+  project names a plug-in by its identifier, never by a file path. An instrument plug-in is a
+  `Player`: it takes each block's notes with their offsets, so a note starts on its own sample.
 - **Scripts and agents:** a script is a list of session commands run as one change. `assistant` gives
   the same commands, and a few read-only questions, to the in-app assistant and to MCP clients. File
   and history commands are refused to both.
