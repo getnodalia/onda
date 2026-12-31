@@ -16,6 +16,8 @@
 
 mod app;
 mod arrange;
+mod assistant;
+mod automation;
 mod browser;
 mod chrome;
 mod commands;
@@ -30,6 +32,7 @@ mod mixer;
 mod overlays;
 mod prefs;
 mod roll;
+mod score;
 mod shared;
 mod surround;
 mod theme;

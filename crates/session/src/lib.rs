@@ -8,8 +8,11 @@
 mod commands;
 mod demo;
 mod files;
+mod lanes;
+mod notation;
 mod params;
 mod process;
+mod script;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -21,8 +24,11 @@ use onda_media::AudioData;
 use onda_project::{Id, MediaRef, Project};
 use serde_json::Value;
 
-pub use commands::{COMMANDS, CommandInfo};
+pub use commands::{COMMANDS, CommandInfo, target_text};
 pub use files::{autosave_path, newer_autosave};
+pub use lanes::{LaneInfo, Owner, lane, lanes};
+pub use notation::{score, score_key};
+pub use script::{MAX_STEPS, ScriptStep, parse_script, read_script, scriptable};
 
 /// Undo steps kept.
 const HISTORY: usize = 200;
@@ -81,6 +87,8 @@ pub struct Session {
     autosaved: Option<PathBuf>,
     /// While a gesture is open, its edits share one undo step.
     gesture: Option<bool>,
+    /// Steps made and not undone, counting the ones the history no longer keeps.
+    depth: usize,
 }
 
 impl Default for Session {
@@ -102,6 +110,7 @@ impl Session {
             saved: 0,
             autosaved: None,
             gesture: None,
+            depth: 0,
         }
     }
 
@@ -148,6 +157,17 @@ impl Session {
         Ok(Engine::new(&self.project, &self.media)?)
     }
 
+    /// How many changes can be told apart in the history, so a caller can tell how many it
+    /// has made since. The history keeps only the last 200 of them.
+    pub fn undo_depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Whether a drag is open, whose edits share one undo step.
+    pub fn gesturing(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     pub fn begin_gesture(&mut self) {
         self.gesture = Some(false);
     }
@@ -176,10 +196,7 @@ impl Session {
         let merged = self.gesture == Some(true);
         let previous = core::mem::replace(&mut self.project, next);
         if !merged {
-            if self.undo.len() >= HISTORY {
-                self.undo.remove(0);
-            }
-            self.undo.push(Step {
+            self.push_step(Step {
                 label,
                 project: previous,
             });
@@ -192,6 +209,14 @@ impl Session {
         Ok(out)
     }
 
+    fn push_step(&mut self, step: Step) {
+        if self.undo.len() >= HISTORY {
+            self.undo.remove(0);
+        }
+        self.undo.push(step);
+        self.depth = self.depth.saturating_add(1);
+    }
+
     pub(crate) fn step_back(&mut self) -> Result<&'static str, CommandError> {
         let Some(step) = self.undo.pop() else {
             return err("nothing to undo");
@@ -201,6 +226,7 @@ impl Session {
             label: step.label,
             project: current,
         });
+        self.depth = self.depth.saturating_sub(1);
         self.revision += 1;
         Ok(step.label)
     }
@@ -210,7 +236,7 @@ impl Session {
             return err("nothing to redo");
         };
         let current = self.restore(step.project);
-        self.undo.push(Step {
+        self.push_step(Step {
             label: step.label,
             project: current,
         });

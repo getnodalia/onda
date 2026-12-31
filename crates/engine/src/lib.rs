@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use onda_dsp::{Effect, EffectKind, ParamInfo, db_to_gain, pan_gains};
 use onda_media::AudioData;
-use onda_project::{Id, Layout, MAX_OUTPUTS, Surround};
+use onda_project::{Id, Layout, MAX_OUTPUTS, Surround, slide};
 use onda_time::TempoMap;
 
 use crate::surround::{Matrix, Panner, Position};
@@ -116,7 +116,10 @@ pub(crate) struct NoteEvent {
 /// An automation lane with its points in samples.
 #[derive(Debug)]
 pub(crate) struct Curve {
-    pub points: Vec<(u64, f32, bool)>,
+    /// Position, value, hold and bend of each point.
+    pub points: Vec<(u64, f32, bool, f32)>,
+    /// Slide by ratio, for frequencies and times.
+    pub ratio: bool,
 }
 
 impl Curve {
@@ -125,11 +128,11 @@ impl Curve {
         let Some(i) = after.checked_sub(1) else {
             return self.points.first().map(|p| p.1);
         };
-        let &(at, value, hold) = self.points.get(i)?;
+        let &(at, value, hold, curve) = self.points.get(i)?;
         match self.points.get(after) {
-            Some(&(next, target, _)) if !hold && next > at => {
+            Some(&(next, target, ..)) if !hold && next > at => {
                 let t = (position - at) as f32 / (next - at) as f32;
-                Some(value + (target - value) * t)
+                Some(slide(value, target, t, curve, self.ratio))
             }
             _ => Some(value),
         }
@@ -263,6 +266,8 @@ pub(crate) struct Strip {
     pub events: Vec<NoteEvent>,
     pub next_event: usize,
     pub instrument: Option<instruments::Instrument>,
+    /// Automated instrument settings, by their index.
+    pub instrument_curves: Vec<(usize, Curve)>,
     pub slots: Vec<Slot>,
     pub volume_db: f32,
     pub pan: f32,
@@ -342,6 +347,11 @@ impl Strip {
         let Some(instrument) = &mut self.instrument else {
             return;
         };
+        for (index, curve) in &self.instrument_curves {
+            if let Some(value) = curve.value(position) {
+                instrument.set(*index, value);
+            }
+        }
         let mut done = 0;
         if playing {
             let end = position.saturating_add(frames as u64);

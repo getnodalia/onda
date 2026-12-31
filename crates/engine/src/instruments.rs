@@ -165,6 +165,16 @@ impl Instrument {
         }
     }
 
+    /// Change one setting while playing.
+    pub fn set(&mut self, index: usize, value: f32) {
+        if let (Some(slot), Some(info)) = (
+            self.values.get_mut(index),
+            instrument_params(self.kind).get(index),
+        ) {
+            *slot = info.clamp(value);
+        }
+    }
+
     fn value(&self, index: usize) -> f32 {
         self.values.get(index).copied().unwrap_or(0.0)
     }

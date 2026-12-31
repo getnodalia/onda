@@ -4,9 +4,11 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use nodalia_assistant::mcp::{Server, serve};
+use onda_assistant::FileDesk;
 use onda_dsp::resample;
 use onda_media::{AudioData, FileFormat, SampleFormat, read_file, write_file};
-use onda_session::{COMMANDS, Session};
+use onda_session::{COMMANDS, Session, read_script};
 use serde_json::{Value, json};
 
 const HELP: &str = "\
@@ -16,6 +18,8 @@ onda-cli: Onda without a window
   onda-cli new <project.ond> [sample-rate]    write an empty project
   onda-cli run <project.ond> <command> [json] [<command> [json]]...
                                                run commands and save the project
+  onda-cli script <project.ond> <script.json>  run a script as one change and save
+  onda-cli mcp <project.ond>                   let an agent work on the project (MCP, stdio)
   onda-cli render <project.ond> <mix.wav|aiff|flac> [16|24|32|32f]
   onda-cli info <project.ond | audio file>
   onda-cli loudness <project.ond | audio file>
@@ -39,6 +43,10 @@ fn main() -> ExitCode {
 
 fn print(output: &str) {
     use std::io::Write;
+    // Nothing to say (the MCP server has said it all on the same pipe).
+    if output.is_empty() {
+        return;
+    }
     // A closed pipe (`| head`) is not an error worth reporting.
     let _ = writeln!(std::io::stdout(), "{}", output.trim_end());
 }
@@ -176,6 +184,34 @@ fn run_commands(path: &str, rest: &[String]) -> Result<String, String> {
     text(&Value::Array(outputs))
 }
 
+fn run_script(path: &str, script: &str) -> Result<String, String> {
+    let steps = read_script(Path::new(script)).map_err(|e| e.to_string())?;
+    let mut session = open(path)?;
+    let results = session
+        .run_script("Run script", &steps)
+        .map_err(|e| format!("{e}. Nothing was changed."))?;
+    if session.dirty() {
+        execute(&mut session, "file.save", json!({}))?;
+    }
+    text(&json!({ "done": results.len(), "results": results }))
+}
+
+/// Serves MCP on standard input and output until the agent closes it.
+fn serve_mcp(path: &str) -> Result<String, String> {
+    let (mut host, warnings) = FileDesk::open(Path::new(path))?;
+    for warning in warnings {
+        eprintln!("onda-cli: {warning}");
+    }
+    serve(
+        &Server::new("onda", env!("CARGO_PKG_VERSION")),
+        &mut host,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
+    .map_err(|e| format!("mcp: {e}"))?;
+    Ok(String::new())
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     let Some((verb, rest)) = args.split_first() else {
         return Ok(HELP.into());
@@ -203,6 +239,8 @@ fn run(args: &[String]) -> Result<String, String> {
             text(&out)
         }
         ("run", [path, rest @ ..]) if !rest.is_empty() => run_commands(path, rest),
+        ("script", [path, script]) => run_script(path, script),
+        ("mcp", [path]) => serve_mcp(path),
         ("render", [path, output, extra @ ..]) => {
             let mut session = open(path)?;
             let params = json!({ "path": output, "bits": extra.first() });

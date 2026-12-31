@@ -161,11 +161,13 @@ fn automation_moves_the_fader() {
                 at: 0,
                 value: -96.0,
                 hold: true,
+                curve: 0.0,
             },
             Point {
                 at: PPQ,
                 value: -6.020_6,
                 hold: true,
+                curve: 0.0,
             },
         ],
     });
@@ -444,11 +446,13 @@ fn automation_moves_a_track_from_front_to_back() {
                 at: 0,
                 value: 1.0,
                 hold: false,
+                curve: 0.0,
             },
             Point {
                 at: 2 * PPQ,
                 value: -1.0,
                 hold: false,
+                curve: 0.0,
             },
         ],
     });
@@ -456,4 +460,53 @@ fn automation_moves_a_track_from_front_to_back() {
     // At 120 BPM two beats are one second.
     assert_eq!(sounding(b.project.layout, &out, 0), ["C"]);
     assert_eq!(sounding(b.project.layout, &out, 50_000), ["Lrs", "Rrs"]);
+}
+
+#[test]
+fn a_curved_slide_bends_between_its_points() {
+    let run = |curve| {
+        let mut b = Builder::default();
+        let a = b.audio(0, vec![vec![0.5; 48_000]]);
+        let point = |at, value| Point {
+            at,
+            value,
+            hold: false,
+            curve,
+        };
+        b.get(a).lanes.push(Lane {
+            target: Target::Volume,
+            points: vec![point(0, -40.0), point(PPQ * 2, 0.0)],
+        });
+        mix(&b)
+    };
+    // Halfway through the slide: slow at first stays lower, quick at first is already higher.
+    let at = |out: &[f32]| out.get(24_000).copied().unwrap_or(0.0);
+    let (slow, straight, quick) = (at(&run(1.0)), at(&run(0.0)), at(&run(-1.0)));
+    assert!(
+        slow < straight && straight < quick,
+        "{slow} {straight} {quick}"
+    );
+    assert!((straight - 0.05).abs() < 1e-3, "{straight}");
+}
+
+#[test]
+fn instrument_settings_follow_their_lane() {
+    let run = |automated| {
+        let mut b = Builder::default();
+        let t = instrument(&mut b, InstrumentKind::Synth, &[("cutoff_hz", 18_000.0)]);
+        if automated {
+            b.get(t).lanes.push(Lane {
+                target: Target::Instrument("cutoff_hz".into()),
+                points: vec![Point {
+                    at: 0,
+                    value: 80.0,
+                    hold: true,
+                    curve: 0.0,
+                }],
+            });
+        }
+        mix(&b)
+    };
+    let (open, closed) = (run(false), run(true));
+    assert!(peak(&closed) > 0.0 && peak(&closed) < peak(&open));
 }

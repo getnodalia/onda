@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use onda_engine::{RenderOptions, render};
-use onda_session::{COMMANDS, Session, autosave_path, newer_autosave};
+use onda_session::{COMMANDS, Session, autosave_path, newer_autosave, parse_script, scriptable};
 use serde_json::{Value, json};
 
 struct Folder(PathBuf);
@@ -232,7 +232,13 @@ fn hostile_parameters_are_refused_and_change_nothing() {
     for command in COMMANDS {
         // Commands that touch files are covered below.
         if command.id.starts_with("file.")
-            || ["media.import", "midi.import", "midi.export"].contains(&command.id)
+            || [
+                "media.import",
+                "midi.import",
+                "midi.export",
+                "notation.export",
+            ]
+            .contains(&command.id)
         {
             continue;
         }
@@ -395,6 +401,63 @@ fn export_import_and_midi_round_trip() {
     assert_eq!(notes.project().tempo.milli_bpm_at(0), 108_000);
     let report = run(&mut s, "analyze.loudness", json!({}));
     assert!(report["integrated_lufs"].as_f64().unwrap() < -5.0);
+}
+
+#[test]
+fn the_score_is_written_as_musicxml() {
+    let dir = Folder::new("score");
+    let mut s = Session::default();
+    run(&mut s, "file.demo", json!({}));
+    let tracks = s
+        .project()
+        .tracks
+        .iter()
+        .filter(|t| t.instrument.is_some())
+        .count();
+    let out = run(
+        &mut s,
+        "notation.export",
+        json!({ "path": dir.file("song") }),
+    );
+    assert_eq!(out["parts"].as_u64().unwrap() as usize, tracks);
+    let xml = std::fs::read_to_string(dir.file("song.musicxml")).unwrap();
+    assert_eq!(xml.matches("<part id=").count(), tracks);
+    // Every part is as long as the longest.
+    let bars: Vec<usize> = xml
+        .split("<part id=")
+        .skip(1)
+        .map(|p| p.matches("<measure number=").count())
+        .collect();
+    assert!(bars.iter().all(|&b| b == bars[0]), "{bars:?}");
+    let track = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| {
+            t.instrument
+                .as_ref()
+                .is_some_and(|i| i.kind.id() != "drums")
+        })
+        .unwrap()
+        .id;
+    let one = run(
+        &mut s,
+        "notation.export",
+        json!({ "path": dir.file("one.xml"), "track": track, "key": 99 }),
+    );
+    assert_eq!(one["parts"], 1);
+    let xml = std::fs::read_to_string(dir.file("one.xml")).unwrap();
+    assert!(xml.contains("<fifths>7</fifths>"));
+    for bad in [json!({}), json!({ "path": dir.file("x"), "track": 9999 })] {
+        assert!(s.execute("notation.export", &bad).is_err());
+    }
+    let mut empty = Session::default();
+    assert!(
+        empty
+            .execute("notation.export", &json!({ "path": dir.file("none") }))
+            .is_err()
+    );
+    assert!(!std::path::Path::new(&dir.file("none.musicxml")).exists());
 }
 
 /// The first clip of the track called `name`.
@@ -691,4 +754,151 @@ fn a_version_one_project_opens_as_stereo() {
     run(&mut reopened, "file.open", json!({"path": path}));
     assert_eq!(reopened.project().layout, onda_project::Layout::Stereo);
     assert_eq!(content(&reopened).tracks, content(&s).tracks);
+}
+
+#[test]
+fn any_control_of_a_track_can_be_automated_and_nothing_else() {
+    let mut s = demo();
+    let track = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.instrument.is_some())
+        .unwrap()
+        .id;
+    let targets = run(&mut s, "automation.targets", json!({ "track": track }));
+    let names: Vec<&str> = targets
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["target"].as_str())
+        .collect();
+    assert!(names.contains(&"volume") && names.iter().any(|n| n.starts_with("instrument:")));
+    // Every listed control takes a point, however wild the value, and keeps it in range.
+    for t in targets.as_array().unwrap() {
+        let target = &t["target"];
+        for value in [-1e30, 1e30] {
+            let set =
+                json!({ "track": track, "target": target, "at": 1, "value": value, "curve": 9 });
+            run(&mut s, "automation.set", set);
+        }
+    }
+    s.project().validate().unwrap();
+    for target in [
+        "instrument:nothing",
+        "param:999999:gain_db",
+        "send:999999",
+        "pitch",
+    ] {
+        let before = content(&s);
+        let set = json!({ "track": track, "target": target, "at": 0, "value": 0 });
+        assert!(s.execute("automation.set", &set).is_err(), "{target}");
+        assert_eq!(content(&s), before);
+    }
+    assert!(
+        s.execute("automation.targets", &json!({ "track": 999_999 }))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_script_is_one_change_and_can_use_earlier_results() {
+    let mut s = demo();
+    let before = content(&s);
+    let steps = parse_script(&json!({ "steps": [
+        { "command": "track.add", "params": { "kind": "instrument", "name": "Bells" } },
+        { "command": "clip.add_midi", "params": { "track": { "$ref": "1.track" }, "at": 0 } },
+        { "command": "note.add",
+          "params": { "clip": { "$ref": "2.clip" }, "at": 0, "length": 1, "pitch": 72 } },
+    ]}))
+    .unwrap();
+    let results = s.run_script("Run script", &steps).unwrap();
+    assert_eq!(results.len(), 3);
+    let clip = results[1]["clip"].as_u64().unwrap();
+    let notes = run(&mut s, "clip.notes", json!({ "clip": clip }));
+    assert_eq!(notes["notes"][0]["pitch"], 72);
+    assert_eq!(s.can_undo(), Some("Run script"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(content(&s).tracks, before.tracks);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(content(&s).tracks.len(), before.tracks.len() + 1);
+}
+
+#[test]
+fn a_failed_script_leaves_the_project_and_its_history_as_they_were() {
+    let mut s = demo();
+    run(&mut s, "tempo.set", json!({ "bpm": 100 }));
+    run(&mut s, "tempo.set", json!({ "bpm": 90 }));
+    run(&mut s, "edit.undo", json!({}));
+    let (before, revision, depth) = (content(&s), s.revision(), s.undo_depth());
+    let steps = parse_script(&json!([
+        { "command": "tempo.set", "params": { "bpm": 140 } },
+        { "command": "track.add", "params": { "kind": "nothing" } },
+    ]))
+    .unwrap();
+    let e = s.run_script("Run script", &steps).unwrap_err();
+    assert!(e.0.contains("step 2"), "{e}");
+    assert_eq!(content(&s).tracks, before.tracks);
+    assert_eq!(content(&s).tempo, before.tempo);
+    assert_eq!((s.revision(), s.undo_depth()), (revision, depth));
+    assert!(s.can_redo().is_some(), "the redo list was lost");
+}
+
+#[test]
+fn a_script_cannot_reach_files_or_the_history() {
+    let mut s = demo();
+    let depth = s.undo_depth();
+    for command in COMMANDS {
+        if command.params.contains("path") {
+            assert!(!scriptable(command.id), "{} takes a file path", command.id);
+        }
+    }
+    for id in [
+        "file.new",
+        "file.save",
+        "edit.undo",
+        "media.import",
+        "no.such",
+    ] {
+        let steps = parse_script(&json!([
+            { "command": "tempo.set", "params": { "bpm": 140 } },
+            { "command": id },
+        ]))
+        .unwrap();
+        assert!(s.run_script("Run script", &steps).is_err(), "{id}");
+    }
+    assert_eq!(s.undo_depth(), depth);
+    for bad in [
+        json!(null),
+        json!([]),
+        json!({ "steps": 3 }),
+        json!([{ "params": {} }]),
+        json!([{ "command": "tempo.set", "params": 3 }]),
+    ] {
+        assert!(parse_script(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bad_reference_stops_the_script() {
+    let mut s = demo();
+    for path in ["2.track", "0.track", "1.nope", "x", "1.track.a"] {
+        let steps = parse_script(&json!([
+            { "command": "track.add", "params": { "kind": "audio" } },
+            { "command": "track.set", "params": { "track": { "$ref": path }, "pan": 0.1 } },
+        ]))
+        .unwrap();
+        assert!(s.run_script("Run script", &steps).is_err(), "{path}");
+    }
+    assert_eq!(content(&s).tracks, demo().project().tracks);
+}
+
+#[test]
+fn the_history_counts_changes_past_the_ones_it_keeps() {
+    let mut s = demo();
+    let start = s.undo_depth();
+    for i in 0..250 {
+        run(&mut s, "tempo.set", json!({ "bpm": 100 + (i % 2) }));
+    }
+    assert_eq!(s.undo_depth(), start + 250);
 }

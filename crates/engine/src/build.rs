@@ -3,13 +3,13 @@
 
 use std::collections::HashSet;
 
-use onda_dsp::{EffectKind, create};
+use onda_dsp::{EffectKind, ParamInfo, ParamScale, create};
 use onda_project::{Content, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind};
 
 use crate::{
     CHUNK, ClipPlayer, Curve, Engine, EngineError, Feed, Lag, Level, MediaPool, NoteEvent, Slot,
     Strip, groups,
-    instruments::Instrument,
+    instruments::{Instrument, instrument_params},
     surround::{Panner, Position},
 };
 
@@ -122,12 +122,17 @@ fn audible_tracks(tracks: &[&Track]) -> HashSet<u64> {
     down.union(&up).copied().collect()
 }
 
+fn ratio(info: &ParamInfo) -> bool {
+    info.scale == ParamScale::Log && info.min > 0.0
+}
+
 fn curve(project: &Project, track: &Track, target: &Target) -> Option<Curve> {
     let lane = track.lane(target)?;
     if lane.points.is_empty() {
         return None;
     }
     Some(Curve {
+        ratio: false,
         points: lane
             .points
             .iter()
@@ -136,6 +141,7 @@ fn curve(project: &Project, track: &Track, target: &Target) -> Option<Curve> {
                     project.tempo.sample_at(p.at, project.sample_rate),
                     p.value,
                     p.hold,
+                    p.curve,
                 )
             })
             .collect(),
@@ -227,7 +233,10 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
             .iter()
             .filter_map(|lane| match &lane.target {
                 Target::Param { device: d, param } if *d == device.id => {
-                    Some((kind.param(param)?, curve(project, track, &lane.target)?))
+                    let index = kind.param(param)?;
+                    let mut curve = curve(project, track, &lane.target)?;
+                    curve.ratio = kind.params().get(index).is_some_and(ratio);
+                    Some((index, curve))
                 }
                 _ => None,
             })
@@ -243,12 +252,30 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
         });
     }
 
+    let instrument_curves = track
+        .instrument
+        .as_ref()
+        .map(|i| {
+            instrument_params(i.kind)
+                .iter()
+                .enumerate()
+                .filter_map(|(n, p)| {
+                    let target = Target::Instrument(p.id.into());
+                    let mut curve = curve(project, track, &target)?;
+                    curve.ratio = ratio(p);
+                    Some((n, curve))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Ok(Strip {
         id: track.id,
         clips,
         events,
         next_event: 0,
         instrument,
+        instrument_curves,
         slots,
         volume_db: track.volume_db,
         pan: track.pan,

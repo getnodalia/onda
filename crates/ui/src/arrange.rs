@@ -11,10 +11,15 @@ use nodui_kit_core::geometry::{Constraints, Point, Rect, Size};
 use nodui_kit_core::scene::{Color, Painter, Stroke};
 use nodui_kit_core::tree::{EventCx, LayoutCx, Widget};
 use nodui_kit_core::view::View;
-use onda_project::{Clip, Content, Id, Project, Target, Track, TrackKind};
+use onda_dsp::ParamScale;
+use onda_project::{
+    Clip, Content, Id, Point as ProjectPoint, Project, Target, Track, TrackKind, slide,
+};
+use onda_session::{LaneInfo, target_text};
 use onda_time::Tick;
 use serde_json::json;
 
+use crate::automation;
 use crate::draw::{chip, label, line, outline, rect};
 use crate::icons::{self, Ink};
 use crate::mixer::{fader_db, fader_position};
@@ -75,10 +80,26 @@ enum Drag {
     },
     Point {
         track: Id,
+        target: Target,
         /// The point being moved, or a new one.
         from: Option<f64>,
         at: f64,
-        db: f32,
+        value: f32,
+        hold: bool,
+        curve: f32,
+    },
+    /// Bending the slide that starts at a point.
+    Bend {
+        track: Id,
+        target: Target,
+        at: f64,
+        value: f32,
+        hold: bool,
+        curve: f32,
+        /// Where the pointer grabbed it, and which way up is for this slide.
+        from_y: f32,
+        curved: f32,
+        rising: bool,
     },
 }
 
@@ -166,13 +187,18 @@ fn volume_at(x: f32) -> f32 {
     fader_db((x - VOLUME.0) / (VOLUME.1 - VOLUME.0))
 }
 
-/// Y of a dB value on a track's automation lane.
-fn auto_y(y: f32, db: f32) -> f32 {
-    y + LANE - 6.0 - (db + 48.0).clamp(0.0, 60.0) / 60.0 * (LANE - 12.0)
+/// Y of a value on a track's automation lane.
+fn auto_y(y: f32, info: &LaneInfo, value: f32) -> f32 {
+    y + LANE - 6.0 - info.position(value) * (LANE - 12.0)
 }
 
-fn auto_db(y: f32, at: f32) -> f32 {
-    (((y + LANE - 6.0 - at) / (LANE - 12.0)) * 60.0 - 48.0).clamp(-48.0, 12.0)
+fn auto_value(y: f32, info: &LaneInfo, at: f32) -> f32 {
+    info.value_at((y + LANE - 6.0 - at) / (LANE - 12.0))
+}
+
+/// The automation lane a track shows, if it shows one.
+fn shown(m: &Model, track: &Track) -> Option<LaneInfo> {
+    automation::shown(&m.project, track, m.automation.get(&track.id)?)
 }
 
 /// Where the fade handles of an audio clip are, in x.
@@ -322,10 +348,11 @@ impl Arrange {
             self.s
                 .run("track.set", json!({ "track": id, "arm": !track.arm }));
         } else if auto_chip(y).contains(at) {
+            let target = automation::first(track);
             drop(m);
             let mut m = self.s.model.borrow_mut();
-            if !m.automation.remove(&id) {
-                m.automation.insert(id);
+            if m.automation.remove(&id).is_none() {
+                m.automation.insert(id, target);
             }
             drop(m);
             self.s.changed();
@@ -352,16 +379,23 @@ impl Arrange {
         true
     }
 
-    /// The point of a track's volume automation near the pointer.
-    fn point_at(m: &Model, track: &Track, y: f32, at: Point) -> Option<(f64, f32)> {
+    /// The point of a lane near the pointer.
+    fn point_at(
+        m: &Model,
+        track: &Track,
+        info: &LaneInfo,
+        y: f32,
+        at: Point,
+    ) -> Option<ProjectPoint> {
         track
-            .lane(&Target::Volume)?
+            .lane(&info.target)?
             .points
             .iter()
-            .map(|p| (beats(p.at), p.value))
-            .find(|&(beat, db)| {
-                (x_of(m, beat) - at.x).abs() < 7.0 && (auto_y(y, db) - at.y).abs() < 9.0
+            .find(|q| {
+                (x_of(m, beats(q.at)) - at.x).abs() < 7.0
+                    && (auto_y(y, info, q.value) - at.y).abs() < 9.0
             })
+            .copied()
     }
 
     fn automation_down(
@@ -378,17 +412,49 @@ impl Arrange {
         };
         let y = lane_y(&m, index);
         let id = track.id;
-        let point = Self::point_at(&m, track, y, at);
-        if let Some((beat, _)) = point
+        let Some(info) = shown(&m, track) else {
+            return false;
+        };
+        let target = info.target.clone();
+        let point = Self::point_at(&m, track, &info, y, at);
+        if let Some(point) = point
             && (m.tool == Tool::Eraser || p.modifiers.command)
         {
             self.s.run(
                 "automation.remove",
-                json!({ "track": id, "target": "volume", "at": beat }),
+                json!({ "track": id, "target": target_text(&target), "at": beats(point.at) }),
             );
             return true;
         }
         if m.tool == Tool::Eraser {
+            return true;
+        }
+        // Alt and drag on a slide bends it.
+        if point.is_none() && p.modifiers.alt {
+            let beat = beat_of(&m, at.x);
+            let points = track.lane(&target).map_or(&[][..], |l| &l.points);
+            let after = points.partition_point(|q| beats(q.at) <= beat);
+            let pair = after
+                .checked_sub(1)
+                .and_then(|i| points.get(i))
+                .zip(points.get(after));
+            if let Some((a, b)) = pair
+                && !a.hold
+            {
+                self.drag = Some(Drag::Bend {
+                    track: id,
+                    target,
+                    at: beats(a.at),
+                    value: a.value,
+                    hold: a.hold,
+                    curve: a.curve,
+                    from_y: at.y,
+                    curved: a.curve,
+                    rising: b.value >= a.value,
+                });
+                self.cursor = Cursor::Grabbing;
+                cx.capture_pointer();
+            }
             return true;
         }
         let drawing = m.tool == Tool::Pencil || double;
@@ -399,12 +465,18 @@ impl Arrange {
             });
             return true;
         }
-        let beat = point.map_or_else(|| snapped(&m, beat_of(&m, at.x), p.modifiers), |q| q.0);
+        let beat = point.map_or_else(
+            || snapped(&m, beat_of(&m, at.x), p.modifiers),
+            |q| beats(q.at),
+        );
         self.drag = Some(Drag::Point {
             track: id,
-            from: point.map(|q| q.0),
+            target,
+            from: point.map(|q| beats(q.at)),
             at: beat,
-            db: auto_db(y, at.y),
+            value: auto_value(y, &info, at.y),
+            hold: point.is_some_and(|q| q.hold),
+            curve: point.map_or(0.0, |q| q.curve),
         });
         self.cursor = Cursor::Grabbing;
         cx.capture_pointer();
@@ -427,7 +499,7 @@ impl Arrange {
             && m.project
                 .tracks
                 .get(index)
-                .is_some_and(|t| m.automation.contains(&t.id))
+                .is_some_and(|t| m.automation.contains_key(&t.id))
         {
             drop(m);
             return self.automation_down(cx, p, index, double);
@@ -592,7 +664,7 @@ impl Arrange {
             Cursor::Default
         } else if lane_at(&m, at.y)
             .and_then(|i| m.project.tracks.get(i))
-            .is_some_and(|t| m.automation.contains(&t.id))
+            .is_some_and(|t| m.automation.contains_key(&t.id))
         {
             Cursor::Crosshair
         } else {
@@ -647,12 +719,28 @@ impl Arrange {
                 *to = snapped(&m, beat, p.modifiers).max(*from);
             }
             Some(Drag::Point {
-                track, at: t, db, ..
+                track,
+                at: t,
+                value,
+                ..
             }) => {
-                if let Some(i) = m.project.tracks.iter().position(|x| x.id == *track) {
+                if let Some(i) = m.project.tracks.iter().position(|x| x.id == *track)
+                    && let Some(info) = m.project.tracks.get(i).and_then(|x| shown(&m, x))
+                {
                     *t = snapped(&m, beat, p.modifiers);
-                    *db = auto_db(lane_y(&m, i), at.y);
+                    *value = auto_value(lane_y(&m, i), &info, at.y);
                 }
+            }
+            Some(Drag::Bend {
+                from_y,
+                curve,
+                curved,
+                rising,
+                ..
+            }) => {
+                // The line follows the pointer: slow-at-first sits low going up, high going down.
+                let pull = (at.y - *from_y) / (LANE * 0.5);
+                *curved = (*curve + if *rising { pull } else { -pull }).clamp(-1.0, 1.0);
             }
             Some(Drag::Move {
                 clips,
@@ -751,25 +839,47 @@ impl Arrange {
             }
             Drag::Point {
                 track,
+                target,
                 from,
                 at,
-                db,
+                value,
+                hold,
+                curve,
             } => {
+                let target = target_text(&target);
                 self.s.push(Action::BeginGesture);
                 if let Some(from) = from
                     && (from - at).abs() > 1e-9
                 {
                     self.s.run(
                         "automation.remove",
-                        json!({ "track": track, "target": "volume", "at": from }),
+                        json!({ "track": track, "target": target, "at": from }),
                     );
                 }
                 self.s.run(
                     "automation.set",
-                    json!({ "track": track, "target": "volume", "at": at, "value": db }),
+                    json!({
+                        "track": track, "target": target, "at": at,
+                        "value": value, "hold": hold, "curve": curve,
+                    }),
                 );
                 self.s.push(Action::EndGesture);
             }
+            Drag::Bend {
+                track,
+                target,
+                at,
+                value,
+                hold,
+                curved,
+                ..
+            } => self.s.run(
+                "automation.set",
+                json!({
+                    "track": track, "target": target_text(&target), "at": at,
+                    "value": value, "hold": hold, "curve": curved,
+                }),
+            ),
             Drag::Move {
                 clips,
                 primary,
@@ -994,16 +1104,16 @@ impl Arrange {
             if y + LANE < RULER || y > size.height {
                 continue;
             }
-            let automating = m.automation.contains(&track.id);
+            let automating = shown(m, track);
             for clip in &track.clips {
-                let mut shown = clip.clone();
+                let mut moving = clip.clone();
                 let mut y = y;
                 if let Some(Drag::Move {
                     clips, delta, over, ..
                 }) = &self.drag
-                    && let Some(moving) = clips.iter().find(|x| x.0 == clip.id)
+                    && let Some(grabbed) = clips.iter().find(|x| x.0 == clip.id)
                 {
-                    shown.start = to_tick(moving.2 + delta);
+                    moving.start = to_tick(grabbed.2 + delta);
                     if clips.len() == 1
                         && let Some(i) =
                             over.and_then(|to| m.project.tracks.iter().position(|t| t.id == to))
@@ -1011,7 +1121,7 @@ impl Arrange {
                         y = lane_y(m, i);
                     }
                 }
-                let (mut a, mut b) = span(&m.project, &shown);
+                let (mut a, mut b) = span(&m.project, &moving);
                 if let Some(Drag::Trim {
                     clip: id, left, at, ..
                 }) = self.drag
@@ -1023,7 +1133,16 @@ impl Arrange {
                         b = at.max(a + 0.05);
                     }
                 }
-                self.clip(p, m, track, &shown, (a, b), y, size.width, automating);
+                self.clip(
+                    p,
+                    m,
+                    track,
+                    &moving,
+                    (a, b),
+                    y,
+                    size.width,
+                    automating.is_some(),
+                );
             }
             if let Some(Drag::Draw {
                 track: id,
@@ -1042,15 +1161,12 @@ impl Arrange {
                     color,
                 );
             }
-            if automating {
-                self.automation(p, m, track, y, size.width);
-            } else if let Some(lane) = track.lane(&Target::Volume) {
-                let points = curve(
-                    m,
-                    lane.points.iter().map(|q| (beats(q.at), q.value)),
-                    y,
-                    size,
-                );
+            if let Some(info) = automating {
+                self.automation(p, m, track, &info, y, size.width);
+            } else if let Some(lane) = track.lane(&Target::Volume)
+                && let Some(info) = automation::shown(&m.project, track, &Target::Volume)
+            {
+                let points = curve(m, &info, &lane.points, y, size);
                 p.line(
                     points,
                     Stroke {
@@ -1073,35 +1189,75 @@ impl Arrange {
         }
     }
 
-    /// The editable volume automation of a track.
-    fn automation(&self, p: &mut Painter, m: &Model, track: &Track, y: f32, width: f32) {
+    /// The editable lane of a track.
+    fn automation(
+        &self,
+        p: &mut Painter,
+        m: &Model,
+        track: &Track,
+        info: &LaneInfo,
+        y: f32,
+        width: f32,
+    ) {
         let c = m.colors;
-        let mut points: Vec<(f64, f32)> = track
-            .lane(&Target::Volume)
-            .map(|l| l.points.iter().map(|q| (beats(q.at), q.value)).collect())
+        let mut points: Vec<ProjectPoint> = track
+            .lane(&info.target)
+            .map(|l| l.points.clone())
             .unwrap_or_default();
-        if let Some(Drag::Point {
-            track: id,
-            from,
-            at,
-            db,
-        }) = self.drag
-            && id == track.id
-        {
-            if let Some(from) = from {
-                points.retain(|q| (q.0 - from).abs() > 1e-9);
+        let mut dragged = None;
+        match &self.drag {
+            Some(Drag::Point {
+                track: id,
+                target,
+                from,
+                at,
+                value,
+                hold,
+                curve,
+            }) if *id == track.id && *target == info.target => {
+                if let Some(from) = *from {
+                    points.retain(|q| (beats(q.at) - from).abs() > 1e-9);
+                }
+                let at_tick = to_tick(*at);
+                points.retain(|q| q.at != at_tick);
+                points.push(ProjectPoint {
+                    at: at_tick,
+                    value: *value,
+                    hold: *hold,
+                    curve: *curve,
+                });
+                points.sort_by_key(|q| q.at);
+                dragged = Some((*at, *value));
             }
-            points.push((at, db));
-            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Some(Drag::Bend {
+                track: id,
+                target,
+                at,
+                curved,
+                ..
+            }) if *id == track.id && *target == info.target => {
+                for q in &mut points {
+                    if (beats(q.at) - at).abs() < 1e-9 {
+                        q.curve = *curved;
+                    }
+                }
+            }
+            _ => {}
         }
         let size = Size::new(width, 0.0);
-        let zero = auto_y(y, 0.0);
-        line(p, HEADER, zero, width, zero, c.line);
+        // Where zero is, or where the control sits without automation.
+        let rest = if info.min < 0.0 && info.max > 0.0 {
+            0.0
+        } else {
+            info.value
+        };
+        let rest = auto_y(y, info, rest);
+        line(p, HEADER, rest, width, rest, c.line);
         let line_points = if points.is_empty() {
-            let flat = auto_y(y, track.volume_db.clamp(-48.0, 12.0));
+            let flat = auto_y(y, info, info.value);
             vec![Point::new(HEADER, flat), Point::new(width, flat)]
         } else {
-            curve(m, points.iter().copied(), y, size)
+            curve(m, info, &points, y, size)
         };
         p.line(
             line_points,
@@ -1110,25 +1266,31 @@ impl Arrange {
                 color: c.accent,
             },
         );
-        for (beat, db) in points {
-            let (x, py) = (x_of(m, beat), auto_y(y, db));
+        for q in &points {
+            let (x, py) = (x_of(m, beats(q.at)), auto_y(y, info, q.value));
             if x >= HEADER - 4.0 && x <= width {
                 outline(p, rect(x - 4.0, py - 4.0, 8.0, 8.0), 4.0, c.panel, c.accent);
             }
         }
-        if let Some(Drag::Point {
-            track: id, at, db, ..
-        }) = self.drag
-            && id == track.id
-        {
+        let name = automation::label(m.lang, &m.project, track, info);
+        let wide = (name.chars().count() as f32 * 6.4 + 14.0).min(width - HEADER - 12.0);
+        outline(
+            p,
+            rect(HEADER + 6.0, y + 6.0, wide.max(0.0), 17.0),
+            6.0,
+            c.panel,
+            c.line,
+        );
+        label(p, HEADER + 13.0, y + 8.0, wide - 10.0, 11.0, &name, c.text);
+        if let Some((at, value)) = dragged {
             let x = x_of(m, at) + 8.0;
             label(
                 p,
                 x,
-                auto_y(y, db) - 16.0,
-                70.0,
+                auto_y(y, info, value) - 16.0,
+                80.0,
                 11.0,
-                &format!("{db:.1} dB"),
+                &automation::value(m.lang, info, value),
                 c.text,
             );
         }
@@ -1157,7 +1319,7 @@ impl Arrange {
             if track.kind == TrackKind::Audio {
                 chip(p, arm_chip(y), "R", track.arm, c.danger, &c);
             }
-            let on = m.automation.contains(&track.id);
+            let on = m.automation.contains_key(&track.id);
             chip(p, auto_chip(y), "A", on, c.accent, &c);
             // Volume.
             let (x0, x1) = VOLUME;
@@ -1373,16 +1535,46 @@ pub(crate) fn meter(level: f32) -> f32 {
 }
 
 /// An automation line across the whole lane, holding its first and last values outside them.
-fn curve(m: &Model, points: impl Iterator<Item = (f64, f32)>, y: f32, size: Size) -> Vec<Point> {
-    let points: Vec<Point> = points
-        .map(|(beat, db)| Point::new(x_of(m, beat), auto_y(y, db)))
-        .collect();
-    let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+/// Slides are drawn the way they sound: bent, and by ratio for frequencies and times.
+fn curve(m: &Model, info: &LaneInfo, points: &[ProjectPoint], y: f32, size: Size) -> Vec<Point> {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return Vec::new();
     };
-    let mut all = vec![Point::new(HEADER, first.y)];
-    all.extend(points.iter().copied().filter(|q| q.x >= HEADER));
-    all.push(Point::new(size.width.max(last.x), last.y));
+    let at = |q: &ProjectPoint| x_of(m, beats(q.at));
+    let ratio = info.scale == ParamScale::Log && info.min > 0.0;
+    let mut all = vec![Point::new(HEADER, auto_y(y, info, first.value))];
+    let mut add = |x: f32, value: f32| {
+        if x >= HEADER && x <= size.width + 16.0 {
+            all.push(Point::new(x, auto_y(y, info, value)));
+        }
+    };
+    add(at(first), first.value);
+    for (a, b) in points.iter().zip(points.iter().skip(1)) {
+        let (from, to) = (at(a), at(b));
+        if a.hold {
+            add(to, a.value);
+        } else {
+            let steps = ((to - from) / 4.0).clamp(1.0, 64.0) as u16;
+            for i in 1..steps {
+                let t = f32::from(i) / f32::from(steps);
+                add(
+                    from + (to - from) * t,
+                    slide(a.value, b.value, t, a.curve, ratio),
+                );
+            }
+        }
+        add(to, b.value);
+    }
+    let end = auto_y(y, info, last.value);
+    if let Some(left) = all.last().copied()
+        && left.x < size.width
+    {
+        all.push(Point::new(size.width, end));
+    }
+    // A lane scrolled past its last point is flat at that value.
+    if at(last) < HEADER {
+        all = vec![Point::new(HEADER, end), Point::new(size.width, end)];
+    }
     all
 }
 

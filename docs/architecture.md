@@ -12,6 +12,9 @@ crates/engine ───────┘
  dsp    media  project ── time
 ```
 
+`crates/notation` (on `time` alone) is used by the session and the interface. `crates/assistant` (on
+`session` and `nodalia-assistant`) is used by the interface and the command line.
+
 - **Time** is integer ticks (15 360 000 per quarter) and integer samples; the tempo map converts
   between them without drift.
 - **The project** is a plain model checked by `Project::validate` after loading and after every edit.
@@ -22,7 +25,13 @@ crates/engine ───────┘
 - **Live playback:** the interface builds a new engine off the audio thread and sends it over a queue;
   the callback takes over the voices, effect tails and gains of the old one and returns it to be freed
   elsewhere. The callback never allocates, locks or does I/O.
+- **Notation** turns notes on the timeline into bars, staves and note values (quantised, with
+  ties, beams, key and spelling) and writes MusicXML. The app lays the same model out on a page and
+  draws it with Nodui; no music font is used.
+- **Scripts and agents:** a script is a list of session commands run as one change. `assistant` gives
+  the same commands, and a few read-only questions, to the in-app assistant and to MCP clients. File
+  and history commands are refused to both.
 - **The session** owns the project, its audio and 200 undo steps, and is the only way to change them.
   Each command is all or nothing.
-- **The interface** is egui from Nodui; the timeline, mixer and piano roll are drawn with Nodui's own
+- **The interface** is egui from Nodui; the timeline, mixer, piano roll and score are drawn with Nodui's own
   core (`nodui-kit-core`), which redraws only what changes.

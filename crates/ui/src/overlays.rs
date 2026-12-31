@@ -58,48 +58,60 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
     let lang = app.lang();
     let mut close = false;
     let mut prefs = app.prefs;
-    close |= modal(ctx, look, "onda_prefs", 420.0, |ui| {
+    close |= modal(ctx, look, "onda_prefs", 560.0, |ui| {
         close |= title(ui, look, lang.tr("Preferences"), "onda_prefs");
         ui.add_space(10.0);
-        ui.label(RichText::new(lang.tr("Appearance")).strong());
-        ui.horizontal(|ui| {
-            for (value, name) in [
-                (Theme::System, lang.tr("System")),
-                (Theme::Light, lang.tr("Light")),
-                (Theme::Dark, lang.tr("Dark")),
-            ] {
-                if creator::tab(ui, look, name, prefs.theme == value).clicked() {
-                    prefs.theme = value;
+        // One height, so that nothing in it makes the dialog grow or shrink.
+        let height = (ui.ctx().content_rect().height() - 160.0).clamp(200.0, 520.0);
+        ScrollArea::vertical()
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(RichText::new(lang.tr("Appearance")).strong());
+                ui.horizontal(|ui| {
+                    for (value, name) in [
+                        (Theme::System, lang.tr("System")),
+                        (Theme::Light, lang.tr("Light")),
+                        (Theme::Dark, lang.tr("Dark")),
+                    ] {
+                        if creator::tab(ui, look, name, prefs.theme == value).clicked() {
+                            prefs.theme = value;
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                ui.label(RichText::new(lang.tr("Language")).strong());
+                ui.horizontal(|ui| {
+                    for (value, name) in [
+                        (None, lang.tr("System")),
+                        (Some(Lang::En), "English"),
+                        (Some(Lang::Es), "Español"),
+                    ] {
+                        if creator::tab(ui, look, name, prefs.language == value).clicked() {
+                            prefs.language = value;
+                        }
+                    }
+                });
+                if crate::chrome::NDL_CONTROLS_POSSIBLE {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(lang.tr("Window")).strong());
+                    ui.checkbox(
+                        &mut prefs.native_controls,
+                        lang.tr("Use the desktop's own title bar"),
+                    );
+                    ui.label(
+                        RichText::new(lang.tr("Applies the next time Onda starts."))
+                            .small()
+                            .color(color(look.palette.text_secondary)),
+                    );
                 }
-            }
-        });
-        ui.add_space(12.0);
-        ui.label(RichText::new(lang.tr("Language")).strong());
-        ui.horizontal(|ui| {
-            for (value, name) in [
-                (None, lang.tr("System")),
-                (Some(Lang::En), "English"),
-                (Some(Lang::Es), "Español"),
-            ] {
-                if creator::tab(ui, look, name, prefs.language == value).clicked() {
-                    prefs.language = value;
-                }
-            }
-        });
-        if crate::chrome::NDL_CONTROLS_POSSIBLE {
-            ui.add_space(12.0);
-            ui.label(RichText::new(lang.tr("Window")).strong());
-            ui.checkbox(
-                &mut prefs.native_controls,
-                lang.tr("Use the desktop's own title bar"),
-            );
-            ui.label(
-                RichText::new(lang.tr("Applies the next time Onda starts."))
-                    .small()
-                    .color(color(look.palette.text_secondary)),
-            );
-        }
-        ui.add_space(8.0);
+                ui.add_space(16.0);
+                ui.label(RichText::new(lang.tr("AI assistant")).strong());
+                ui.add_space(4.0);
+                app.assistant_preferences(ui);
+                ui.add_space(8.0);
+            });
     });
     if prefs != app.prefs {
         app.prefs = prefs;

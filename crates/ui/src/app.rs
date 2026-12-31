@@ -2,7 +2,7 @@
 //! The window: it owns the session and the audio devices, turns widgets' actions into commands
 //! and keeps the engine in step with the project.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use onda_engine::{Controller, live};
 use onda_io::{Output, Recorder};
 use onda_media::AudioData;
 use onda_project::{Content, EXTENSION, Id, Project, TrackKind};
-use onda_session::{Session, newer_autosave};
+use onda_session::{Session, newer_autosave, read_script};
 use onda_time::Tick;
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ use crate::i18n::Lang;
 use crate::mixer::Mixer;
 use crate::prefs::{Prefs, Theme, state_dir};
 use crate::roll::{ROW, Roll};
+use crate::score::ScoreView;
 use crate::shared::{Action, Level, Model, Peaks, Shared, Snap, Tool, beats};
 use crate::theme::Colors;
 
@@ -44,6 +45,7 @@ pub(crate) enum Dock {
     #[default]
     Notes,
     Devices,
+    Score,
 }
 
 /// A copied clip: the track it came from, how long after the first one it started and the clip.
@@ -63,6 +65,10 @@ pub struct Options {
     pub roll: bool,
     /// Show the first clip's track in the device rack.
     pub devices: bool,
+    /// Show the score of the first pitched part.
+    pub score: bool,
+    /// Open the assistant.
+    pub assistant: bool,
     /// Overrides the preference for this run.
     pub dark: Option<bool>,
     pub lang: Option<Lang>,
@@ -117,6 +123,7 @@ pub struct App {
     arrange: Host,
     mixer: Host,
     roll: Host,
+    score: Host,
     pub(crate) tab: Tab,
     audio: Option<Audio>,
     pub(crate) audio_error: Option<String>,
@@ -134,6 +141,8 @@ pub struct App {
     pub(crate) editor_open: bool,
     pub(crate) browser_open: bool,
     pub(crate) inspector_open: bool,
+    /// The inspector is open but hidden, for lack of room beside the assistant.
+    pub(crate) inspector_crowded: bool,
     /// What is typed in the browser's search box.
     pub(crate) search: String,
     clipboard: Vec<Copied>,
@@ -147,6 +156,9 @@ pub struct App {
     pub(crate) quitting: bool,
     pub(crate) arrange_width: f32,
     title: String,
+    /// Made on the first frame, once there is a window for it to wake.
+    pub(crate) assistant: Option<nodalia_assistant::Assistant>,
+    open_assistant: bool,
     #[cfg(target_os = "linux")]
     global_menu: Option<nodalia_global_menu::GlobalMenu>,
     #[cfg(target_os = "linux")]
@@ -162,6 +174,7 @@ impl std::fmt::Debug for App {
 fn model(project: Project, lang: Lang) -> Model {
     Model {
         project,
+        revision: 0,
         peaks: HashMap::new(),
         colors: Colors::new(Mode::Light),
         lang,
@@ -170,7 +183,7 @@ fn model(project: Project, lang: Lang) -> Model {
         selected: Vec::new(),
         tool: Tool::Pointer,
         snap: Snap::Auto,
-        automation: HashSet::new(),
+        automation: HashMap::new(),
         roll: None,
         note: None,
         zoom: 28.0,
@@ -180,6 +193,7 @@ fn model(project: Project, lang: Lang) -> Model {
         roll_x: 0.0,
         roll_y: 60.0 * ROW,
         mixer_x: 0.0,
+        score_y: 0.0,
     }
 }
 
@@ -193,6 +207,7 @@ impl App {
             arrange: Host::new(Arrange::view(shared.clone())),
             mixer: Host::new(Mixer::view(shared.clone())),
             roll: Host::new(Roll::view(shared.clone())),
+            score: Host::new(ScoreView::view(shared.clone())),
             shared,
             tab: options.tab,
             audio: None,
@@ -209,6 +224,7 @@ impl App {
             editor_open: false,
             browser_open: true,
             inspector_open: true,
+            inspector_crowded: false,
             search: String::new(),
             clipboard: Vec::new(),
             metronome: false,
@@ -221,6 +237,8 @@ impl App {
             quitting: false,
             arrange_width: 800.0,
             title: String::new(),
+            assistant: None,
+            open_assistant: false,
             #[cfg(target_os = "linux")]
             global_menu: None,
             #[cfg(target_os = "linux")]
@@ -241,20 +259,33 @@ impl App {
             };
         }
         app.sync();
-        if options.roll || options.devices {
+        app.open_assistant = options.assistant;
+        if options.roll || options.devices || options.score {
             let first = app
                 .session
                 .project()
                 .tracks
                 .iter()
                 .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
-                .find(|(_, c)| matches!(&c.content, Content::Midi(m) if !m.notes.is_empty()))
+                .find(|&(t, c)| {
+                    let drums = app
+                        .session
+                        .project()
+                        .track(t)
+                        .and_then(|t| t.instrument.as_ref())
+                        .is_some_and(|i| i.kind == onda_project::InstrumentKind::Drums);
+                    !(options.score && drums)
+                        && matches!(&c.content, Content::Midi(m) if !m.notes.is_empty())
+                })
                 .map(|(t, c)| (t, c.id));
             if let Some((track, clip)) = first {
                 app.select(Some(track), Some(clip));
                 app.open_roll(clip);
                 if options.devices {
                     app.dock = Dock::Devices;
+                }
+                if options.score {
+                    app.dock = Dock::Score;
                 }
             }
         }
@@ -336,7 +367,7 @@ impl App {
             }
             m.selected.retain(|&id| project.clip(id).is_some());
             m.automation
-                .retain(|&id| id == project.master.id || project.track(id).is_some());
+                .retain(|&id, _| id == project.master.id || project.track(id).is_some());
             if m.clip.is_some_and(|id| project.clip(id).is_none()) {
                 m.clip = m.selected.first().copied();
             }
@@ -344,6 +375,7 @@ impl App {
                 m.roll = None;
             }
             m.project = project;
+            m.revision = revision;
         }
         self.shared.changed();
         self.load_engine();
@@ -883,6 +915,28 @@ impl App {
                     }
                 }
             }
+            Cmd::ExportScore => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Export score"))
+                    .add_filter("MusicXML", &["musicxml", "xml"])
+                    .set_file_name(format!("{}.musicxml", self.project_name()))
+                    .save_file()
+                {
+                    let params = json!({ "path": path.to_string_lossy() });
+                    if self.execute("notation.export", &params).is_some() {
+                        self.info(lang.tr("Exported."));
+                    }
+                }
+            }
+            Cmd::RunScript => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Run script"))
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                {
+                    self.run_script(&path);
+                }
+            }
             Cmd::Loudness => {
                 if let Some(out) = self.execute("analyze.loudness", &json!({})) {
                     let value = |k: &str| {
@@ -901,6 +955,7 @@ impl App {
                 }
             }
             Cmd::Preferences => self.overlay = Overlay::Preferences,
+            Cmd::Assistant => self.toggle_assistant(),
             Cmd::Shortcuts => self.overlay = Overlay::Shortcuts,
             Cmd::About => self.overlay = Overlay::About,
             Cmd::Quit => self.guarded(ctx, Pending::Quit),
@@ -1018,7 +1073,14 @@ impl App {
             }
             Cmd::Browser => self.browser_open = !self.browser_open,
             Cmd::Editor => self.editor_open = !self.editor_open,
-            Cmd::Inspector => self.inspector_open = !self.inspector_open,
+            Cmd::Inspector => {
+                if self.inspector_crowded {
+                    self.toggle_assistant();
+                    self.inspector_open = true;
+                } else {
+                    self.inspector_open = !self.inspector_open;
+                }
+            }
             Cmd::Tool(tool) => {
                 self.shared.model.borrow_mut().tool = tool;
                 self.shared.changed();
@@ -1054,6 +1116,17 @@ impl App {
             Cmd::ZoomOut => self.zoom(0.8),
         }
         self.sync();
+    }
+
+    /// Run a script file as one change.
+    fn run_script(&mut self, path: &Path) {
+        let lang = self.lang();
+        let done =
+            read_script(path).and_then(|steps| self.session.run_script("Run script", &steps));
+        match done {
+            Ok(results) => self.info(format!("{} ({})", lang.tr("Script run."), results.len())),
+            Err(e) => self.fail(e.0),
+        }
     }
 
     pub(crate) fn select_clips(&mut self, clips: Vec<Id>, primary: Option<Id>) {
@@ -1363,6 +1436,10 @@ impl App {
         }
     }
 
+    pub(crate) fn score_host(&mut self) -> &mut Host {
+        &mut self.score
+    }
+
     pub(crate) fn hosts(&mut self) -> (&mut Host, &mut Host, &mut Host) {
         (&mut self.arrange, &mut self.mixer, &mut self.roll)
     }
@@ -1422,6 +1499,12 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.theme(&ctx);
+        if self.assistant.is_none() {
+            let mut a = crate::assistant::new(&ctx);
+            a.open |= self.open_assistant;
+            self.assistant = Some(a);
+        }
+        self.assistant_tick(&ctx);
         self.sync();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.has_changes() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

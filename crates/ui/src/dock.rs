@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Dock};
 use crate::browser::{instrument_key, instrument_name};
+use crate::commands::Cmd;
 use crate::i18n::Lang;
 use crate::icons::{self, Ink};
 use crate::inspector::param_name;
@@ -52,6 +53,10 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                     })
                 })
                 .unwrap_or_default(),
+            Dock::Score => crate::score::shown_track(&m.project, m.track, m.roll)
+                .and_then(|id| m.project.track(id))
+                .map(|t| t.name.clone())
+                .unwrap_or_default(),
             Dock::Devices => m
                 .track
                 .and_then(|id| m.project.track(id))
@@ -59,6 +64,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         }
     };
     let mut close = false;
+    let mut export_score = false;
     let mut tab = app.dock;
     let roll_clip = app.shared.model.borrow().roll;
     let s = app.shared.clone();
@@ -70,6 +76,9 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         if creator::tab(ui, &look, lang.tr("Devices"), tab == Dock::Devices).clicked() {
             tab = Dock::Devices;
         }
+        if creator::tab(ui, &look, lang.tr("Score"), tab == Dock::Score).clicked() {
+            tab = Dock::Score;
+        }
         ui.add_space(8.0);
         ui.label(RichText::new(&title).color(color(palette.text_secondary)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -79,6 +88,17 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 && let Some(clip) = roll_clip
             {
                 note_tools(ui, &palette, lang, &s, clip);
+            }
+            if app.dock == Dock::Score
+                && ui
+                    .add(
+                        egui::Button::new(lang.tr("Export score…"))
+                            .fill(color(palette.control_bg))
+                            .min_size(vec2(0.0, 24.0)),
+                    )
+                    .clicked()
+            {
+                export_score = true;
             }
         });
     });
@@ -91,6 +111,15 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
     match app.dock {
         Dock::Notes => roll(ui, app, &look),
         Dock::Devices => rack(ui, app),
+        Dock::Score => {
+            let size = ui.available_size();
+            let host = app.score_host();
+            let response = host.show(ui, size);
+            creator::round_island_corners(ui.painter(), &look, response.rect.expand(1.0));
+        }
+    }
+    if export_score {
+        app.run_cmd(&ui.ctx().clone(), Cmd::ExportScore);
     }
 }
 

@@ -301,6 +301,8 @@ pub enum Target {
         device: Id,
         param: String,
     },
+    /// A setting of the track's instrument.
+    Instrument(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -310,6 +312,36 @@ pub struct Point {
     /// Keep the value until the next point instead of sliding towards it.
     #[serde(default)]
     pub hold: bool,
+    /// How the slide to the next point bends, -1 (quick at first) to 1 (slow at first).
+    #[serde(default, skip_serializing_if = "straight")]
+    pub curve: f32,
+}
+
+fn straight(curve: &f32) -> bool {
+    *curve == 0.0
+}
+
+/// The value `t` (0 to 1) of the way from `a` to `b`, bent by `curve`. With `ratio` the slide
+/// keeps equal steps equal ratios, which is how frequencies and times are heard.
+pub fn slide(a: f32, b: f32, t: f32, curve: f32, ratio: bool) -> f32 {
+    let t = bend(t, curve);
+    if ratio && a > 0.0 && b > 0.0 {
+        a * (b / a).powf(t)
+    } else {
+        a + (b - a) * t
+    }
+}
+
+/// How far a slide has got at `t` (0 to 1) of the way, bent by `curve`.
+pub fn bend(t: f32, curve: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if curve > 0.0 {
+        t.powf(1.0 + 3.0 * curve.min(1.0))
+    } else if curve < 0.0 {
+        1.0 - (1.0 - t).powf(1.0 - 3.0 * curve.max(-1.0))
+    } else {
+        t
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -331,7 +363,7 @@ impl Lane {
         match self.points.get(after) {
             Some(b) if !a.hold && b.at > a.at => {
                 let t = (tick - a.at) as f64 / (b.at - a.at) as f64;
-                Some(a.value + (b.value - a.value) * t as f32)
+                Some(slide(a.value, b.value, t as f32, a.curve, false))
             }
             _ => Some(a.value),
         }

@@ -9,6 +9,7 @@ use onda_project::{Content, Id, Output, SILENT_DB, TrackKind};
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::automation;
 use crate::i18n::Lang;
 use crate::icons::{self, Ink};
 use crate::mixer::kind_name;
@@ -235,6 +236,12 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
             if layout.is_surround() {
                 surround::speakers(ui, &palette, &s, layout, track.id);
             }
+        }
+
+        if track.kind != TrackKind::Master {
+            section(ui, &palette, lang.tr("Automation"));
+            let shown = s.model.borrow().automation.get(&track.id).cloned();
+            automation::picker(ui, &s, lang, project, &track, shown.as_ref());
         }
 
         section(ui, &palette, lang.tr("Mix"));

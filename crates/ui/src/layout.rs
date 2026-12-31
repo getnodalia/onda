@@ -23,6 +23,8 @@ use crate::widgets::icon_button;
 const GAP: i8 = 8;
 const HALF: i8 = 4;
 const BAR: f32 = 64.0;
+/// What the arrangement and the inspector need beside an open assistant, past the track headers.
+const ROOM: f32 = 760.0;
 /// Where the "add track" button sits over the arrangement's header.
 const ADD_TRACK: (f32, f32) = (arrange::HEADER - 38.0, 4.0);
 
@@ -64,20 +66,40 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 island(ui, &look, 8, |ui| browser::show(ui, app));
             });
     }
-    let inspector_open = app.inspector_open;
+    let assistant_open = app.assistant_open();
+    if assistant_open {
+        egui::Panel::right("onda_assistant")
+            .resizable(false)
+            .exact_size(nodalia_assistant::ui::PANEL_WIDTH + f32::from(HALF) + f32::from(GAP))
+            .frame(margin(HALF, GAP, HALF, HALF))
+            .show_separator_line(false)
+            .show(ui, |ui| app.assistant_panel(ui));
+    }
+    // In a narrow window the assistant takes the inspector's place, so the timeline stays usable.
+    app.inspector_crowded = assistant_open && ui.available_width() < arrange::HEADER + ROOM;
+    let inspector_open = app.inspector_open && !app.inspector_crowded;
     if inspector_open {
         egui::Panel::right("onda_inspector")
             .resizable(true)
             .default_size(276.0)
             .size_range(240.0..=420.0)
-            .frame(margin(HALF, GAP, HALF, HALF))
+            .frame(margin(
+                HALF,
+                if assistant_open { HALF } else { GAP },
+                HALF,
+                HALF,
+            ))
             .show_separator_line(false)
             .show(ui, |ui| {
                 island(ui, &look, 10, |ui| inspector::show(ui, app));
             });
     }
     let left = if browser_open { HALF } else { GAP };
-    let right = if inspector_open { HALF } else { GAP };
+    let right = if inspector_open || assistant_open {
+        HALF
+    } else {
+        GAP
+    };
     if app.editor_open {
         egui::Panel::bottom("onda_editor")
             .resizable(true)
@@ -314,6 +336,7 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                app.assistant_button(ui);
                 if width >= 1040.0 {
                     let undo = app.session.can_undo().is_some();
                     let redo = app.session.can_redo().is_some();
@@ -341,7 +364,11 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
                 pill(ui, &palette, |ui| {
                     let lit = Some(color(palette.accent_default));
                     for (icon, cmd, on) in [
-                        ("panel-right", Cmd::Inspector, app.inspector_open),
+                        (
+                            "panel-right",
+                            Cmd::Inspector,
+                            app.inspector_open && !app.inspector_crowded,
+                        ),
                         ("panel-bottom", Cmd::Editor, app.editor_open),
                         ("sidebar", Cmd::Browser, app.browser_open),
                     ] {

@@ -15,7 +15,7 @@ use onda_time::{PPQ, Tick, TimeSignature, clamp_milli_bpm};
 use serde_json::{Value, json};
 
 use crate::params::{Params, to_beats};
-use crate::{CommandError, Session, demo, err};
+use crate::{CommandError, Owner, Session, demo, err, lane, lanes};
 
 /// What a command is and takes.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +44,7 @@ commands! {
     "media.import", "Import audio", "path, track?, at?";
     "midi.import", "Import MIDI file", "path, at?";
     "midi.export", "Export MIDI file", "path";
+    "notation.export", "Export score (MusicXML)", "path, track?, key? (-7 flats..7 sharps)";
     "edit.undo", "Undo", "";
     "edit.redo", "Redo", "";
     "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm)";
@@ -73,8 +74,9 @@ commands! {
     "note.set", "Change note", "clip, at, pitch, new_at?, new_pitch?, length?, velocity?";
     "midi.quantize", "Quantize notes", "clip, grid, strength? (0..1)";
     "midi.transpose", "Transpose notes", "clip, semitones";
-    "automation.set", "Set automation point", "track, target (volume pan front height width lfe send:ID param:DEVICE:NAME), at, value, hold?";
+    "automation.set", "Set automation point", "track, target (volume pan front height width lfe send:ID param:DEVICE:NAME instrument:NAME), at, value, hold?, curve? (-1..1)";
     "automation.remove", "Remove automation", "track, target, at?";
+    "automation.targets", "List what can be automated", "track";
     "tempo.set", "Set tempo", "bpm, at?";
     "tempo.signature", "Set time signature", "beats, unit";
     "marker.add", "Add marker", "at, name?";
@@ -82,6 +84,8 @@ commands! {
     "loop.set", "Set loop", "start, end, enabled?";
     "project.layout", "Change output format", "layout (2.0 5.1 7.1 5.1.2 5.1.4 7.1.2 7.1.4 7.1.6 9.1.4 9.1.6)";
     "analyze.loudness", "Measure loudness", "";
+    "clip.notes", "List notes", "clip";
+    "project.catalog", "List effects and instruments, with their settings", "";
     "project.info", "Describe project", "";
 }
 
@@ -148,10 +152,14 @@ pub(crate) fn execute(
             crate::files::import_midi(session, path, p.opt_time("at")?.unwrap_or(0))
         }
         "midi.export" => crate::files::export_midi(session, Path::new(p.str("path")?)),
+        "notation.export" => crate::notation::export(session, &p),
         "edit.undo" => Ok(json!({ "undone": session.step_back()? })),
         "edit.redo" => Ok(json!({ "redone": session.step_forward()? })),
         "analyze.loudness" => loudness(session),
+        "automation.targets" => targets(session.project(), p.id("track")?),
         "project.info" => Ok(info_json(session)),
+        "project.catalog" => Ok(catalog_json()),
+        "clip.notes" => notes_json(session.project(), p.id("clip")?),
         _ => session.edit(label, |project| edit(project, id, &p)),
     }
 }
@@ -221,6 +229,7 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
         (Some("height"), None, None) => Ok(Target::Height),
         (Some("width"), None, None) => Ok(Target::Width),
         (Some("lfe"), None, None) => Ok(Target::Lfe),
+        (Some("instrument"), Some(name), None) => Ok(Target::Instrument(name.into())),
         (Some("send"), Some(id), None) => id
             .parse()
             .map(Target::Send)
@@ -233,9 +242,49 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
             Err(_) => err("param:DEVICE:NAME needs an effect id"),
         },
         _ => err(
-            "the target is volume, pan, front, height, width, lfe, send:ID or param:DEVICE:NAME",
+            "the target is volume, pan, front, height, width, lfe, send:ID, param:DEVICE:NAME \
+             or instrument:NAME",
         ),
     }
+}
+
+/// How `automation.set` writes a target.
+pub fn target_text(target: &Target) -> String {
+    match target {
+        Target::Volume => "volume".into(),
+        Target::Pan => "pan".into(),
+        Target::Front => "front".into(),
+        Target::Height => "height".into(),
+        Target::Width => "width".into(),
+        Target::Lfe => "lfe".into(),
+        Target::Send(bus) => format!("send:{bus}"),
+        Target::Param { device, param } => format!("param:{device}:{param}"),
+        Target::Instrument(param) => format!("instrument:{param}"),
+    }
+}
+
+fn targets(project: &Project, track: Id) -> Result<Value, CommandError> {
+    let found = lanes(project, track);
+    if found.is_empty() {
+        return err(format!("there is no track {track}"));
+    }
+    Ok(found
+        .iter()
+        .map(|l| {
+            json!({
+                "target": target_text(&l.target),
+                "name": l.name,
+                "unit": l.unit,
+                "min": l.min,
+                "max": l.max,
+                "value": l.value,
+                "effect": match l.owner {
+                    Owner::Effect(_, kind) => Some(kind.id()),
+                    _ => None,
+                },
+            })
+        })
+        .collect())
 }
 
 /// Delete the clip and return it with its track's id.
@@ -888,6 +937,13 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             let at = p.time("at")?;
             let value = p.number("value")? as f32;
             let hold = p.opt_bool("hold")?.unwrap_or(false);
+            let curve = p.opt_number("curve")?.unwrap_or(0.0) as f32;
+            let id = track_of(project, p)?.id;
+            let Some(info) = lane(project, id, &target) else {
+                return err("that track has no such control");
+            };
+            let value = info.accept(value);
+            let curve = curve.clamp(-1.0, 1.0);
             let track = track_of(project, p)?;
             let index = match track.lanes.iter().position(|l| l.target == target) {
                 Some(i) => i,
@@ -902,7 +958,15 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             if let Some(lane) = track.lanes.get_mut(index) {
                 lane.points.retain(|pt| pt.at != at);
                 let i = lane.points.partition_point(|pt| pt.at < at);
-                lane.points.insert(i, Point { at, value, hold });
+                lane.points.insert(
+                    i,
+                    Point {
+                        at,
+                        value,
+                        hold,
+                        curve,
+                    },
+                );
             }
             Ok(json!({}))
         }
@@ -1095,7 +1159,20 @@ fn info_json(session: &Session) -> Value {
                 "volume_db": t.volume_db,
                 "pan": t.pan,
                 "surround": t.surround,
-                "effects": t.inserts.iter().map(|d| json!({ "id": d.id, "kind": d.kind })).collect::<Vec<_>>(),
+                "mute": t.mute,
+                "solo": t.solo,
+                "output": match t.output {
+                    Output::Master => json!("master"),
+                    Output::Bus(bus) => json!(bus),
+                },
+                "sends": t.sends.iter().map(|s| json!({
+                    "bus": s.target, "level_db": s.level_db, "pre_fader": s.pre_fader,
+                })).collect::<Vec<_>>(),
+                "automated": t.lanes.iter().map(|l| target_text(&l.target)).collect::<Vec<_>>(),
+                "instrument": t.instrument.as_ref().map(|i| json!({ "kind": i.kind, "params": i.params })),
+                "effects": t.inserts.iter().map(|d| json!({
+                    "id": d.id, "kind": d.kind, "enabled": d.enabled, "params": d.params,
+                })).collect::<Vec<_>>(),
                 "clips": t.clips.iter().map(|c| json!({
                     "id": c.id,
                     "at": to_beats(c.start),
@@ -1118,4 +1195,55 @@ fn info_json(session: &Session) -> Value {
         "ppq": PPQ,
         "tracks": tracks,
     })
+}
+
+fn param_json(params: &[ParamInfo]) -> Vec<Value> {
+    params
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id, "name": p.name, "unit": p.unit,
+                "min": p.min, "max": p.max, "default": p.default,
+            })
+        })
+        .collect()
+}
+
+fn catalog_json() -> Value {
+    let effects: Vec<Value> = EffectKind::ALL
+        .iter()
+        .map(|k| json!({ "kind": k.id(), "name": k.name(), "params": param_json(k.params()) }))
+        .collect();
+    let instruments: Vec<Value> = InstrumentKind::ALL
+        .iter()
+        .map(|&k| json!({ "kind": k.id(), "params": param_json(instrument_params(k)) }))
+        .collect();
+    json!({ "effects": effects, "instruments": instruments })
+}
+
+fn notes_json(project: &Project, clip: Id) -> Result<Value, CommandError> {
+    let Some(found) = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip)
+    else {
+        return err(format!("there is no clip {clip}"));
+    };
+    let Content::Midi(midi) = &found.content else {
+        return err("that is not a MIDI clip");
+    };
+    let notes: Vec<Value> = midi
+        .notes
+        .iter()
+        .map(|n| {
+            json!({
+                "at": to_beats(n.start), "length": to_beats(n.length),
+                "pitch": n.pitch, "velocity": n.velocity,
+            })
+        })
+        .collect();
+    Ok(
+        json!({ "clip": clip, "at": to_beats(found.start), "length": to_beats(midi.length), "notes": notes }),
+    )
 }
