@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Sorted by the English text, for binary search.
 const SPANISH: &[(&str, &str)] = &[
+    ("AI assistant", "Asistente de IA"),
     ("About Onda", "Acerca de Onda"),
     ("Add a track or import audio to begin.", "Añade una pista o importa audio para empezar."),
     ("Add audio track", "Añadir pista de audio"),
@@ -101,6 +102,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Front–back", "Delante y detrás"),
     ("Gain", "Ganancia"),
     ("Gate", "Puerta de ruido"),
+    ("General", "General"),
     ("Go to start", "Ir al principio"),
     ("Height", "Altura"),
     ("Help", "Ayuda"),
@@ -204,6 +206,8 @@ const SPANISH: &[(&str, &str)] = &[
     ("Reverb", "Reverberación"),
     ("Reverse", "Invertir"),
     ("Root note", "Nota base"),
+    ("Run script", "Ejecutar guion"),
+    ("Run script…", "Ejecutar guion…"),
     ("Sampler", "Sampler"),
     ("Saturator", "Saturador"),
     ("Save", "Guardar"),
@@ -213,6 +217,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Saved.", "Guardado."),
     ("Saw", "Sierra"),
     ("Score", "Partitura"),
+    ("Script run.", "Guion ejecutado."),
     ("Search", "Buscar"),
     ("Select all clips", "Seleccionar todos los clips"),
     ("Select an instrument track to see its score.", "Elige una pista de instrumento para ver su partitura."),
@@ -221,6 +226,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Settings", "Ajustes"),
     ("Shape", "Forma"),
     ("Shift + drag the ruler", "Mayús + arrastrar la regla"),
+    ("Show the AI assistant", "Mostrar el asistente de IA"),
     ("Sine", "Senoidal"),
     ("Size", "Tamaño"),
     ("Source code", "Código fuente"),

@@ -1,7 +1,7 @@
 # Parity matrix
 
 ```text
-Matrix revision: 4 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
+Matrix revision: 6 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
 Method version: 1 (see Method) · Targets: Ableton Live, Logic Pro, Pro Tools, FL Studio, REAPER
 (reference behaviour from general product knowledge; their documentation not yet read)
 Platforms verified: Linux build and headless tests; no sound card, no macOS or Windows
@@ -48,7 +48,9 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | G1 | Third-party plug-ins (CLAP, LV2, VST3, AU) | planned | | 0 | |
 | N1 | Notation: score view and MusicXML export | experimental | UI (Score tab), `notation.export` | 2 (`notation` and `session` tests; MusicXML checked by hand against the W3C 4.0 schema and music21) | read only; one voice per staff; no printing, dynamics, articulations or lyrics; not compared with another editor's engraving |
 | V1 | Video in sync with the arrangement | planned | | 0 | |
-| AI1 | Scripting and AI assistance | planned | `onda-cli` commands only | 0 | no script language, MCP server or assistant |
+| AI1 | Scripts over the command set, all or nothing, one undo step | functional | UI (File > Run script), `onda-cli script` | 2 (`a_script_is_one_change_and_can_use_earlier_results`, `a_failed_script_leaves_the_project_and_its_history_as_they_were`, `a_script_cannot_reach_files_or_the_history`, `a_script_edits_the_project_or_leaves_it_alone`) | a list of commands, no loops or conditions; no file commands |
+| AI2 | MCP server over the open window or a project file | experimental | `onda --mcp`, `onda-cli mcp` | 1 (`assistant` tests, `mcp_reads_and_edits_the_project_over_standard_input`); the open window tried by hand under Xvfb | not tried with a third-party agent |
+| AI3 | AI assistant in the app | experimental | UI (assistant panel, Preferences) | 1 for its tools; the panel seen under Xvfb | never run against a real provider |
 | S1 | Session view (clip launching) | planned | | 0 | |
 
 ## Revision history
@@ -60,3 +62,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-31 | 3 | Surround and immersive mixing up to 9.1.6 (U1, U2); rows for notation, video and AI scripting. |
 | 2026-12-31 | 4 | Automation of every track control, instrument settings included, with curves (P5). |
 | 2026-12-31 | 5 | Score view and MusicXML export (N1). |
+| 2026-12-31 | 6 | Scripts, MCP server and assistant (AI1 to AI3). |

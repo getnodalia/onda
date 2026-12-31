@@ -12,5 +12,6 @@ workspace = true
 
 [dependencies]
 onda-ui.workspace = true
+nodalia-assistant.workspace = true
 eframe.workspace = true
 egui.workspace = true

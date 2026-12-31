@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use onda_engine::{RenderOptions, render};
-use onda_session::{COMMANDS, Session, autosave_path, newer_autosave};
+use onda_session::{COMMANDS, Session, autosave_path, newer_autosave, parse_script, scriptable};
 use serde_json::{Value, json};
 
 struct Folder(PathBuf);
@@ -799,4 +799,106 @@ fn any_control_of_a_track_can_be_automated_and_nothing_else() {
         s.execute("automation.targets", &json!({ "track": 999_999 }))
             .is_err()
     );
+}
+
+#[test]
+fn a_script_is_one_change_and_can_use_earlier_results() {
+    let mut s = demo();
+    let before = content(&s);
+    let steps = parse_script(&json!({ "steps": [
+        { "command": "track.add", "params": { "kind": "instrument", "name": "Bells" } },
+        { "command": "clip.add_midi", "params": { "track": { "$ref": "1.track" }, "at": 0 } },
+        { "command": "note.add",
+          "params": { "clip": { "$ref": "2.clip" }, "at": 0, "length": 1, "pitch": 72 } },
+    ]}))
+    .unwrap();
+    let results = s.run_script("Run script", &steps).unwrap();
+    assert_eq!(results.len(), 3);
+    let clip = results[1]["clip"].as_u64().unwrap();
+    let notes = run(&mut s, "clip.notes", json!({ "clip": clip }));
+    assert_eq!(notes["notes"][0]["pitch"], 72);
+    assert_eq!(s.can_undo(), Some("Run script"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(content(&s).tracks, before.tracks);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(content(&s).tracks.len(), before.tracks.len() + 1);
+}
+
+#[test]
+fn a_failed_script_leaves_the_project_and_its_history_as_they_were() {
+    let mut s = demo();
+    run(&mut s, "tempo.set", json!({ "bpm": 100 }));
+    run(&mut s, "tempo.set", json!({ "bpm": 90 }));
+    run(&mut s, "edit.undo", json!({}));
+    let (before, revision, depth) = (content(&s), s.revision(), s.undo_depth());
+    let steps = parse_script(&json!([
+        { "command": "tempo.set", "params": { "bpm": 140 } },
+        { "command": "track.add", "params": { "kind": "nothing" } },
+    ]))
+    .unwrap();
+    let e = s.run_script("Run script", &steps).unwrap_err();
+    assert!(e.0.contains("step 2"), "{e}");
+    assert_eq!(content(&s).tracks, before.tracks);
+    assert_eq!(content(&s).tempo, before.tempo);
+    assert_eq!((s.revision(), s.undo_depth()), (revision, depth));
+    assert!(s.can_redo().is_some(), "the redo list was lost");
+}
+
+#[test]
+fn a_script_cannot_reach_files_or_the_history() {
+    let mut s = demo();
+    let depth = s.undo_depth();
+    for command in COMMANDS {
+        if command.params.contains("path") {
+            assert!(!scriptable(command.id), "{} takes a file path", command.id);
+        }
+    }
+    for id in [
+        "file.new",
+        "file.save",
+        "edit.undo",
+        "media.import",
+        "no.such",
+    ] {
+        let steps = parse_script(&json!([
+            { "command": "tempo.set", "params": { "bpm": 140 } },
+            { "command": id },
+        ]))
+        .unwrap();
+        assert!(s.run_script("Run script", &steps).is_err(), "{id}");
+    }
+    assert_eq!(s.undo_depth(), depth);
+    for bad in [
+        json!(null),
+        json!([]),
+        json!({ "steps": 3 }),
+        json!([{ "params": {} }]),
+        json!([{ "command": "tempo.set", "params": 3 }]),
+    ] {
+        assert!(parse_script(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_bad_reference_stops_the_script() {
+    let mut s = demo();
+    for path in ["2.track", "0.track", "1.nope", "x", "1.track.a"] {
+        let steps = parse_script(&json!([
+            { "command": "track.add", "params": { "kind": "audio" } },
+            { "command": "track.set", "params": { "track": { "$ref": path }, "pan": 0.1 } },
+        ]))
+        .unwrap();
+        assert!(s.run_script("Run script", &steps).is_err(), "{path}");
+    }
+    assert_eq!(content(&s).tracks, demo().project().tracks);
+}
+
+#[test]
+fn the_history_counts_changes_past_the_ones_it_keeps() {
+    let mut s = demo();
+    let start = s.undo_depth();
+    for i in 0..250 {
+        run(&mut s, "tempo.set", json!({ "bpm": 100 + (i % 2) }));
+    }
+    assert_eq!(s.undo_depth(), start + 250);
 }

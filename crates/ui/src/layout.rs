@@ -64,20 +64,38 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                 island(ui, &look, 8, |ui| browser::show(ui, app));
             });
     }
+    let assistant_open = app.assistant_open();
+    if assistant_open {
+        egui::Panel::right("onda_assistant")
+            .resizable(false)
+            .exact_size(nodalia_assistant::ui::PANEL_WIDTH + f32::from(HALF) + f32::from(GAP))
+            .frame(margin(HALF, GAP, HALF, HALF))
+            .show_separator_line(false)
+            .show(ui, |ui| app.assistant_panel(ui));
+    }
     let inspector_open = app.inspector_open;
     if inspector_open {
         egui::Panel::right("onda_inspector")
             .resizable(true)
             .default_size(276.0)
             .size_range(240.0..=420.0)
-            .frame(margin(HALF, GAP, HALF, HALF))
+            .frame(margin(
+                HALF,
+                if assistant_open { HALF } else { GAP },
+                HALF,
+                HALF,
+            ))
             .show_separator_line(false)
             .show(ui, |ui| {
                 island(ui, &look, 10, |ui| inspector::show(ui, app));
             });
     }
     let left = if browser_open { HALF } else { GAP };
-    let right = if inspector_open { HALF } else { GAP };
+    let right = if inspector_open || assistant_open {
+        HALF
+    } else {
+        GAP
+    };
     if app.editor_open {
         egui::Panel::bottom("onda_editor")
             .resizable(true)
@@ -314,6 +332,7 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                app.assistant_button(ui);
                 if width >= 1040.0 {
                     let undo = app.session.can_undo().is_some();
                     let redo = app.session.can_redo().is_some();

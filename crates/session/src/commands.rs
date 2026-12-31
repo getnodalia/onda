@@ -84,6 +84,8 @@ commands! {
     "loop.set", "Set loop", "start, end, enabled?";
     "project.layout", "Change output format", "layout (2.0 5.1 7.1 5.1.2 5.1.4 7.1.2 7.1.4 7.1.6 9.1.4 9.1.6)";
     "analyze.loudness", "Measure loudness", "";
+    "clip.notes", "List notes", "clip";
+    "project.catalog", "List effects and instruments, with their settings", "";
     "project.info", "Describe project", "";
 }
 
@@ -156,6 +158,8 @@ pub(crate) fn execute(
         "analyze.loudness" => loudness(session),
         "automation.targets" => targets(session.project(), p.id("track")?),
         "project.info" => Ok(info_json(session)),
+        "project.catalog" => Ok(catalog_json()),
+        "clip.notes" => notes_json(session.project(), p.id("clip")?),
         _ => session.edit(label, |project| edit(project, id, &p)),
     }
 }
@@ -1155,7 +1159,20 @@ fn info_json(session: &Session) -> Value {
                 "volume_db": t.volume_db,
                 "pan": t.pan,
                 "surround": t.surround,
-                "effects": t.inserts.iter().map(|d| json!({ "id": d.id, "kind": d.kind })).collect::<Vec<_>>(),
+                "mute": t.mute,
+                "solo": t.solo,
+                "output": match t.output {
+                    Output::Master => json!("master"),
+                    Output::Bus(bus) => json!(bus),
+                },
+                "sends": t.sends.iter().map(|s| json!({
+                    "bus": s.target, "level_db": s.level_db, "pre_fader": s.pre_fader,
+                })).collect::<Vec<_>>(),
+                "automated": t.lanes.iter().map(|l| target_text(&l.target)).collect::<Vec<_>>(),
+                "instrument": t.instrument.as_ref().map(|i| json!({ "kind": i.kind, "params": i.params })),
+                "effects": t.inserts.iter().map(|d| json!({
+                    "id": d.id, "kind": d.kind, "enabled": d.enabled, "params": d.params,
+                })).collect::<Vec<_>>(),
                 "clips": t.clips.iter().map(|c| json!({
                     "id": c.id,
                     "at": to_beats(c.start),
@@ -1178,4 +1195,55 @@ fn info_json(session: &Session) -> Value {
         "ppq": PPQ,
         "tracks": tracks,
     })
+}
+
+fn param_json(params: &[ParamInfo]) -> Vec<Value> {
+    params
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id, "name": p.name, "unit": p.unit,
+                "min": p.min, "max": p.max, "default": p.default,
+            })
+        })
+        .collect()
+}
+
+fn catalog_json() -> Value {
+    let effects: Vec<Value> = EffectKind::ALL
+        .iter()
+        .map(|k| json!({ "kind": k.id(), "name": k.name(), "params": param_json(k.params()) }))
+        .collect();
+    let instruments: Vec<Value> = InstrumentKind::ALL
+        .iter()
+        .map(|&k| json!({ "kind": k.id(), "params": param_json(instrument_params(k)) }))
+        .collect();
+    json!({ "effects": effects, "instruments": instruments })
+}
+
+fn notes_json(project: &Project, clip: Id) -> Result<Value, CommandError> {
+    let Some(found) = project
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip)
+    else {
+        return err(format!("there is no clip {clip}"));
+    };
+    let Content::Midi(midi) = &found.content else {
+        return err("that is not a MIDI clip");
+    };
+    let notes: Vec<Value> = midi
+        .notes
+        .iter()
+        .map(|n| {
+            json!({
+                "at": to_beats(n.start), "length": to_beats(n.length),
+                "pitch": n.pitch, "velocity": n.velocity,
+            })
+        })
+        .collect();
+    Ok(
+        json!({ "clip": clip, "at": to_beats(found.start), "length": to_beats(midi.length), "notes": notes }),
+    )
 }

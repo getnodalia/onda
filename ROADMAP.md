@@ -16,20 +16,20 @@ Where each of those stands:
 | Automation | every track control, with curves; no master lane in the interface, no recording of knob moves |
 | MIDI | piano roll and files work; no keyboard input or controllers |
 | Notation | a score of every instrument track and MusicXML export; no editing on the page, printing, voices, dynamics or lyrics |
-| Scripting and AI | every edit is a command in `onda-cli`; no script language, MCP server or assistant yet |
+| Scripting and AI | scripts of commands, an MCP server and an assistant in the app; no programming language, and no real provider tried |
 | CLAP, VST3, AU | not started |
 | Video | not started |
 
 Next, in this order:
 
-1. **Scripting and AI:** scripts over the command set, an MCP server and an assistant in the app.
-2. **Plug-ins:** CLAP in a separate process; then VST3 (after a licence review) and AU (needs macOS).
-3. **Trust on real hardware:** playback and recording on Linux, macOS and Windows; record to disk;
+1. **Plug-ins:** CLAP in a separate process; then VST3 (after a licence review) and AU (needs macOS).
+2. **Trust on real hardware:** playback and recording on Linux, macOS and Windows; record to disk;
    compensate the recording latency; choose devices and buffer size.
-4. **Editing and time:** crossfades, takes, comping, warp markers, groups, MIDI keyboard input.
-5. **Automation, the rest:** a lane for the master, recording knob moves while playing.
-6. **Notation, the rest:** editing on the page, two voices, printing, dynamics and lyrics.
-7. **Video:** a video track that stays in sync, with Nodalia's own decoders.
-8. **Loop-based work:** a session view for launching clips.
+3. **Editing and time:** crossfades, takes, comping, warp markers, groups, MIDI keyboard input.
+4. **Automation, the rest:** a lane for the master, recording knob moves while playing.
+5. **Notation, the rest:** editing on the page, two voices, printing, dynamics and lyrics.
+6. **Video:** a video track that stays in sync, with Nodalia's own decoders.
+7. **Loop-based work:** a session view for launching clips.
+8. **Scripting, the rest:** loops and conditions in scripts, and tools that listen to the mix.
 
 No release is planned until the owner asks for one.

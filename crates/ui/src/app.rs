@@ -16,7 +16,7 @@ use onda_engine::{Controller, live};
 use onda_io::{Output, Recorder};
 use onda_media::AudioData;
 use onda_project::{Content, EXTENSION, Id, Project, TrackKind};
-use onda_session::{Session, newer_autosave};
+use onda_session::{Session, newer_autosave, read_script};
 use onda_time::Tick;
 use serde_json::{Value, json};
 
@@ -67,6 +67,8 @@ pub struct Options {
     pub devices: bool,
     /// Show the score of the first pitched part.
     pub score: bool,
+    /// Open the assistant.
+    pub assistant: bool,
     /// Overrides the preference for this run.
     pub dark: Option<bool>,
     pub lang: Option<Lang>,
@@ -152,6 +154,9 @@ pub struct App {
     pub(crate) quitting: bool,
     pub(crate) arrange_width: f32,
     title: String,
+    /// Made on the first frame, once there is a window for it to wake.
+    pub(crate) assistant: Option<nodalia_assistant::Assistant>,
+    open_assistant: bool,
     #[cfg(target_os = "linux")]
     global_menu: Option<nodalia_global_menu::GlobalMenu>,
     #[cfg(target_os = "linux")]
@@ -229,6 +234,8 @@ impl App {
             quitting: false,
             arrange_width: 800.0,
             title: String::new(),
+            assistant: None,
+            open_assistant: false,
             #[cfg(target_os = "linux")]
             global_menu: None,
             #[cfg(target_os = "linux")]
@@ -249,6 +256,7 @@ impl App {
             };
         }
         app.sync();
+        app.open_assistant = options.assistant;
         if options.roll || options.devices || options.score {
             let first = app
                 .session
@@ -917,6 +925,15 @@ impl App {
                     }
                 }
             }
+            Cmd::RunScript => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Run script"))
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                {
+                    self.run_script(&path);
+                }
+            }
             Cmd::Loudness => {
                 if let Some(out) = self.execute("analyze.loudness", &json!({})) {
                     let value = |k: &str| {
@@ -935,6 +952,7 @@ impl App {
                 }
             }
             Cmd::Preferences => self.overlay = Overlay::Preferences,
+            Cmd::Assistant => self.toggle_assistant(),
             Cmd::Shortcuts => self.overlay = Overlay::Shortcuts,
             Cmd::About => self.overlay = Overlay::About,
             Cmd::Quit => self.guarded(ctx, Pending::Quit),
@@ -1088,6 +1106,17 @@ impl App {
             Cmd::ZoomOut => self.zoom(0.8),
         }
         self.sync();
+    }
+
+    /// Run a script file as one change.
+    fn run_script(&mut self, path: &Path) {
+        let lang = self.lang();
+        let done =
+            read_script(path).and_then(|steps| self.session.run_script("Run script", &steps));
+        match done {
+            Ok(results) => self.info(format!("{} ({})", lang.tr("Script run."), results.len())),
+            Err(e) => self.fail(e.0),
+        }
     }
 
     pub(crate) fn select_clips(&mut self, clips: Vec<Id>, primary: Option<Id>) {
@@ -1460,6 +1489,12 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.theme(&ctx);
+        if self.assistant.is_none() {
+            let mut a = crate::assistant::new(&ctx);
+            a.open |= self.open_assistant;
+            self.assistant = Some(a);
+        }
+        self.assistant_tick(&ctx);
         self.sync();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.has_changes() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

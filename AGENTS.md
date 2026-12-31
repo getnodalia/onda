@@ -27,6 +27,7 @@ features are never described as existing.
 | `crates/project` | The project model, its validation and the `.ond` file |
 | `crates/engine` | The mixing graph: tracks, buses, sends, instruments, latency compensation, offline and live rendering |
 | `crates/session` | Commands, undo, save, autosave and import. The app and the CLI edit only through it |
+| `crates/assistant` | What the in-app assistant and MCP can do: the session's commands, without files or history |
 | `crates/io` | The sound card, through `cpal`. The only crate that knows a device exists |
 | `crates/ui` | The egui interface with Nodui's core for the timeline, mixer and piano roll |
 | `apps/onda`, `apps/onda-cli` | The desktop app and the headless command line |
@@ -66,8 +67,8 @@ temporary folders for a clean profile.
   a command that fails changes nothing.
 - **All code and engines are Onda's own.** Never copy code from another DAW or an audio library;
   learn from specifications and papers and verify against independent tools (ffmpeg only as a test
-  oracle, never shipped). External pieces are the toolkit and the operating system interfaces
-  (`cpal`, `rfd`, `zbus` through `nodalia-global-menu`).
+  oracle, never shipped). External pieces are the toolkit, the operating system interfaces
+  (`cpal`, `rfd`, `zbus` through `nodalia-global-menu`) and Nodalia's shared `nodalia-assistant`.
 - **Strings** go through `Lang::tr` with their Spanish in the sorted table (a test enforces it).
   Colours come from `nodalia-theme` tokens.
 - **Assets** get a row in `ATTRIBUTION.md` in the same change. New source files carry

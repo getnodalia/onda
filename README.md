@@ -28,16 +28,23 @@ engine. In early development; there is no release yet.
   send to the LFE, meter every speaker, export surround WAV or a stereo fold-down.
 - **Safety:** 200 steps of undo, autosave every minute with recovery, and files replaced only once
   complete.
+- **Scripts:** File > Run script runs a list of commands from a JSON file as one change, and
+  `onda-cli script song.ond steps.json` does the same with no window. If a step fails, nothing
+  changes.
+- **AI assistant and agents:** an assistant panel (your own provider and key) reads the project and
+  edits it through the same commands, one undo step per request. Agents that speak MCP can do the
+  same: `onda --mcp` on the open window, once allowed in Preferences, or `onda-cli mcp song.ond`
+  with no window. Neither can open, save over or delete files of their choosing.
 - **Headless:** `onda-cli` runs every edit command, renders, converts and measures.
 
 The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No third-party plug-ins (VST3, CLAP, AU, LV2), no video, no scripting or AI assistant,
-no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
+No third-party plug-ins (VST3, CLAP, AU, LV2), no video, no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
 master's automation can only be written from the command line. A score cannot be edited on the page,
-printed or given dynamics, lyrics or voices. Surround has not been heard on surround hardware.
+printed or given dynamics, lyrics or voices. A script is a list of commands, with no loops or
+conditions, and the assistant has not been tried against a real provider. Surround has not been heard on surround hardware.
 Recording and playback have not been tried on real hardware yet. See [docs/gaps.md](docs/gaps.md) and
 [ROADMAP.md](ROADMAP.md).
 

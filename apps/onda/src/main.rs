@@ -34,6 +34,8 @@ Onda, Nodalia's audio workstation
   --roll               open the piano roll
   --devices            open the device rack
   --score              show the score
+  --assistant          open the assistant
+  --mcp                connect an AI agent to the open window (allow it in Preferences)
   --light, --dark      override the theme
   --lang en|es         override the language
   --screenshot FILE    save a picture of the window and quit
@@ -62,6 +64,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
             "--roll" => out.options.roll = true,
             "--devices" => out.options.devices = true,
             "--score" => out.options.score = true,
+            "--assistant" => out.options.assistant = true,
             "--light" => out.options.dark = Some(false),
             "--dark" => out.options.dark = Some(true),
             "--lang" => {
@@ -150,6 +153,16 @@ impl eframe::App for Window {
 }
 
 fn main() -> ExitCode {
+    // `onda --mcp`: the pipe an agent starts to work in the window that is already open.
+    if nodalia_assistant::live::wanted() {
+        return match nodalia_assistant::live::stdio("onda", "Onda") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("onda: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args = match parse(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
