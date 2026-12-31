@@ -38,6 +38,7 @@ cpal = "0.18"
 libloading = "0.8"
 # The suite's assistant: the chat panel, the user's own provider keys and the MCP server.
 nodalia-assistant = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2" }
+nodalia-app-icon = { git = "https://github.com/getnodalia/nodalia-design", rev = "39bd314b7a2cb09b6634251e7f200e9ddbad7ec3", features = ["egui"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

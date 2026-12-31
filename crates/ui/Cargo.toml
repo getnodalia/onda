@@ -27,6 +27,7 @@ egui.workspace = true
 nodui-kit-core.workspace = true
 nodui-kit-egui.workspace = true
 nodalia-theme.workspace = true
+nodalia-app-icon.workspace = true
 rfd = "0.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]

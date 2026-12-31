@@ -171,8 +171,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let icon = onda_ui::app_icon();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Onda")
+        .with_icon(icon.window_icon())
         .with_app_id("dev.danielmiguelt.Onda")
         .with_inner_size(args.size)
         .with_min_inner_size([900.0, 560.0])
@@ -184,7 +186,10 @@ fn main() -> ExitCode {
     let run = eframe::run_native(
         "Onda",
         native,
-        Box::new(move |_| {
+        Box::new(move |cc| {
+            if let Err(e) = icon.install(&cc.egui_ctx) {
+                eprintln!("onda: the app icon was not shown in the system: {e}");
+            }
             let (send, picture) = channel();
             Ok(Box::new(Window {
                 app: App::new(args.options),

@@ -14,7 +14,7 @@ Pick from the top. Each closed gap updates its row in [parity.md](parity.md).
 | 8 | No MIDI input or controller mapping | notes are drawn with the mouse |
 | 9 | Autosave of unsaved projects uses one file | two instances of Onda overwrite each other's copy |
 | 10 | No metronome count-in | takes start without a lead-in |
-| 11 | No app icon or installers | |
+| 11 | No installers or desktop packages | Onda is built from source |
 | 12 | Global menu on Linux not verified on a desktop that shows it | |
 | 13 | The interface has no automated tests of its gestures | a regression in drag or selection shows only by hand |
 | 14 | Surround never heard on real hardware; immersive channel order on multichannel devices is not mapped per speaker | speakers may need patching by hand |
