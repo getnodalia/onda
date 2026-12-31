@@ -93,7 +93,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: onda-macos-${{ env.ARCH }}
-          path: dist/onda-*-macos-*
+          path: |
+            dist/onda-*-macos-*
+            dist/SHA256SUMS-macos
           if-no-files-found: error
           retention-days: 14
 
@@ -102,4 +104,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" "$DIST"/onda-*-macos-* --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" "$DIST"/onda-*-macos-* "$DIST"/SHA256SUMS-macos --clobber --repo "$GITHUB_REPOSITORY"
