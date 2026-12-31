@@ -23,7 +23,7 @@ Where each of those stands:
 Next, in this order:
 
 1. **Plug-ins:** plug-in windows and presets, with their saved state; then VST3 (after a licence review) and AU (needs macOS).
-2. **Trust on real hardware:** playback and recording on Linux, macOS and Windows; record to disk;
+2. **Trust on real hardware:** playback and recording on Linux, macOS and Windows;
    compensate the recording latency; choose devices and buffer size.
 3. **Editing and time:** crossfades, takes, comping, warp markers, groups, MIDI keyboard input.
 4. **Automation, the rest:** a lane for the master, recording knob moves while playing.

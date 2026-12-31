@@ -5,17 +5,19 @@
 #![forbid(unsafe_code)]
 
 mod ring;
+mod take;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample, SupportedStreamConfig};
 use onda_engine::Processor;
-use onda_media::AudioData;
 
 pub use ring::Ring;
+pub use take::{TakeFile, leftover_takes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IoError(pub String);
@@ -185,14 +187,13 @@ fn output<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
-/// A recording from the default input. Call [`Recorder::poll`] often, then [`Recorder::finish`].
+/// A recording from the default input, written to its file while it happens. Call
+/// [`Recorder::finish`] to stop.
 pub struct Recorder {
+    // Dropped first, so that nothing arrives once the file is being closed.
     stream: cpal::Stream,
+    file: TakeFile,
     ring: Arc<Ring>,
-    channels: usize,
-    rate: u32,
-    take: Vec<Vec<f32>>,
-    scratch: Vec<f32>,
     pub device: String,
 }
 
@@ -205,21 +206,17 @@ impl fmt::Debug for Recorder {
     }
 }
 
-/// The longest take, in frames: two hours at 48 kHz.
-const MAX_TAKE: usize = 48_000 * 60 * 60 * 2;
-
 impl Recorder {
-    /// Record at the project's `rate`. Mono and stereo inputs keep their channels; a device with
-    /// more gives its first two.
-    pub fn start(rate: u32) -> Result<Self, IoError> {
+    /// Record at the project's `rate` into `path`, which must not exist. Mono and stereo inputs
+    /// keep their channels; a device with more gives its first two.
+    pub fn start(rate: u32, path: &Path) -> Result<Self, IoError> {
         let device = cpal::default_host()
             .default_input_device()
             .ok_or_else(|| IoError("there is no audio input device".into()))?;
         let default = device.default_input_config()?;
         let config = pick(device.supported_input_configs()?, &default, rate, 1)?;
-        let inputs = usize::from(config.channels()).max(1);
-        let channels = inputs.min(2);
-        // Ten seconds, so a stalled window loses nothing.
+        let channels = usize::from(config.channels()).clamp(1, 2);
+        // Ten seconds, so a slow disk loses nothing.
         let ring = Arc::new(Ring::new(rate as usize * channels * 10));
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => input::<f32>(&device, config, ring.clone()),
@@ -228,21 +225,19 @@ impl Recorder {
             cpal::SampleFormat::U16 => input::<u16>(&device, config, ring.clone()),
             other => Err(IoError(format!("unsupported device sample format {other}"))),
         }?;
+        let file = TakeFile::start(path, ring.clone(), rate, channels)?;
         stream.play()?;
         Ok(Self {
             stream,
+            file,
             ring,
-            channels,
-            rate,
-            take: vec![Vec::new(); channels],
-            scratch: Vec::new(),
             device: name(&device),
         })
     }
 
     /// Frames recorded so far.
-    pub fn frames(&self) -> usize {
-        self.take.first().map_or(0, Vec::len)
+    pub fn frames(&self) -> u64 {
+        self.file.frames()
     }
 
     /// Samples lost because nothing collected them in time.
@@ -250,28 +245,18 @@ impl Recorder {
         self.ring.lost()
     }
 
-    /// Collect what has arrived.
-    pub fn poll(&mut self) {
-        self.scratch.clear();
-        self.ring.pop_frames(self.channels, &mut self.scratch);
-        for frame in self.scratch.chunks_exact(self.channels) {
-            if self.take.first().is_some_and(|c| c.len() >= MAX_TAKE) {
-                return;
-            }
-            for (channel, sample) in self.take.iter_mut().zip(frame) {
-                channel.push(*sample);
-            }
-        }
+    /// Why nothing more is being written, if the take has stopped by itself.
+    pub fn error(&self) -> Option<&str> {
+        self.file.error()
     }
 
-    pub fn finish(mut self) -> AudioData {
+    /// Stop, and close the file. Returns it, with why it was cut short if it was.
+    pub fn finish(self) -> (PathBuf, Option<String>) {
+        let Self { stream, file, .. } = self;
         // Stop first so nothing arrives after the last collection; pausing may be unsupported.
-        let _ = self.stream.pause();
-        self.poll();
-        AudioData {
-            sample_rate: self.rate,
-            channels: std::mem::take(&mut self.take),
-        }
+        let _ = stream.pause();
+        drop(stream);
+        file.finish()
     }
 }
 

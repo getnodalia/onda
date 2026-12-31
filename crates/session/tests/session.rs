@@ -1192,3 +1192,37 @@ fn a_plugin_instrument_plays_a_track_and_is_set_and_saved() {
     let instrument = found.instrument.as_ref().unwrap();
     assert!(instrument.plugin.is_none() && instrument.params.is_empty());
 }
+
+#[test]
+fn a_recorded_take_lands_where_it_was_recorded_at_the_project_rate() {
+    let folder = Folder::new("take");
+    let path = folder.0.join("take.wav");
+    let audio = onda_media::AudioData {
+        sample_rate: 24_000,
+        channels: vec![vec![0.5; 2_400]],
+    };
+    onda_media::write_file(
+        &path,
+        &audio,
+        onda_media::FileFormat::Wav,
+        onda_media::SampleFormat::Float32,
+    )
+    .unwrap();
+    let mut s = Session::default();
+    let added = s.add_recording("Take 1", &path, None, 3_840).unwrap();
+    let project = s.project();
+    let track = project.track(added["track"].as_u64().unwrap()).unwrap();
+    let clip = &track.clips[0];
+    assert_eq!((clip.name.as_str(), clip.start), ("Take 1", 3_840));
+    let media = s.audio(added["media"].as_u64().unwrap()).unwrap();
+    // Twice the rate, twice the frames.
+    assert_eq!((media.sample_rate, media.frames()), (48_000, 4_800));
+    assert!(s.dirty());
+    // An empty or missing file adds nothing.
+    let before = content(&s);
+    assert!(
+        s.add_recording("Take 2", &folder.0.join("gone.wav"), None, 0)
+            .is_err()
+    );
+    assert_eq!(content(&s), before);
+}

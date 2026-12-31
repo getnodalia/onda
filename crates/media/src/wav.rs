@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RIFF/WAVE, RF64 and BW64 (ITU-R BS.2088), and Broadcast Wave as a WAV with extra chunks.
 
+use std::io::{Seek, SeekFrom, Write};
+
 use crate::bytes::Cursor;
 use crate::pcm::{self, Dither, Layout};
-use crate::{AudioData, AudioInfo, FileFormat, MAX_CHANNELS, MediaError, SampleFormat, check_size};
+use crate::{
+    AudioData, AudioInfo, FileFormat, MAX_CHANNELS, MAX_SAMPLES, MediaError, SampleFormat,
+    check_size,
+};
 
 const PCM: u16 = 1;
 const FLOAT: u16 = 3;
@@ -119,6 +124,82 @@ pub fn decode(data: &[u8]) -> Result<(AudioData, AudioInfo), MediaError> {
             truncated,
         },
     ))
+}
+
+/// A 32-bit float WAV written as the sound arrives. The sizes in its header are kept current, so
+/// what has been written stays readable even if nothing ever finishes it.
+#[derive(Debug)]
+pub struct Writer<W> {
+    out: W,
+    channels: usize,
+    header: usize,
+    samples: usize,
+    bytes: Vec<u8>,
+}
+
+impl<W: Write + Seek> Writer<W> {
+    /// Write the header of an empty file to `out`, which must be empty.
+    pub fn new(mut out: W, rate: u32, channels: usize) -> Result<Self, MediaError> {
+        if channels == 0 || channels > MAX_CHANNELS || rate == 0 {
+            return Err(MediaError::format(format!(
+                "{channels} channels at {rate} Hz"
+            )));
+        }
+        let empty = AudioData {
+            sample_rate: rate,
+            channels: vec![Vec::new(); channels],
+        };
+        let header = encode(&empty, SampleFormat::Float32, None)?;
+        out.write_all(&header)?;
+        Ok(Self {
+            out,
+            channels,
+            header: header.len(),
+            samples: 0,
+            bytes: Vec::new(),
+        })
+    }
+
+    pub fn frames(&self) -> u64 {
+        (self.samples / self.channels) as u64
+    }
+
+    /// Append interleaved samples. A trailing part of a frame is left out. Fails once the file
+    /// would be larger than Onda reads back, with everything up to then still in it.
+    pub fn push(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        let whole = samples.len() - samples.len() % self.channels;
+        let room = MAX_SAMPLES - MAX_SAMPLES % self.channels - self.samples;
+        self.bytes.clear();
+        for x in samples.iter().take(whole.min(room)) {
+            self.bytes.extend_from_slice(&x.to_le_bytes());
+        }
+        if !self.bytes.is_empty() {
+            self.out.write_all(&self.bytes)?;
+            self.samples += self.bytes.len() / 4;
+            self.sizes()?;
+        }
+        if whole > room {
+            return Err(MediaError::TooLarge);
+        }
+        Ok(())
+    }
+
+    /// Bring the three lengths in the header up to date and go back to the end.
+    fn sizes(&mut self) -> Result<(), MediaError> {
+        let data = self.samples * 4;
+        let end = self.header + data;
+        for (at, value) in [
+            (4, end - 8),
+            (self.header - 12, self.samples / self.channels),
+            (self.header - 4, data),
+        ] {
+            let value = u32::try_from(value).map_err(|_| MediaError::TooLarge)?;
+            self.out.seek(SeekFrom::Start(at as u64))?;
+            self.out.write_all(&value.to_le_bytes())?;
+        }
+        self.out.seek(SeekFrom::Start(end as u64))?;
+        Ok(())
+    }
 }
 
 fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {

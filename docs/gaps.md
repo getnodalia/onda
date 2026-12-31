@@ -5,7 +5,7 @@ Pick from the top. Each closed gap updates its row in [parity.md](parity.md).
 | # | Gap | Effect today |
 |---|---|---|
 | 1 | Playback and recording never tried on a real sound card | device code may fail on real systems |
-| 2 | A take is held in memory until stop | a crash while recording loses the take |
+| 2 | A take stops at 1 GiB of samples | a longer recording than 46 minutes of stereo at 48 kHz is cut there, and says so |
 | 3 | No recording latency compensation; no device or buffer choice | overdubs land late |
 | 4 | No master lane in the interface, no recording of knob moves | a fade-out of the whole mix needs `onda-cli` |
 | 5 | No crossfades, takes or comping | overdubs need manual editing |

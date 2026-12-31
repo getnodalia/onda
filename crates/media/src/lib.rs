@@ -13,6 +13,8 @@ pub mod midi;
 mod pcm;
 mod wav;
 
+pub use wav::Writer as WavWriter;
+
 use std::fmt;
 use std::path::Path;
 
