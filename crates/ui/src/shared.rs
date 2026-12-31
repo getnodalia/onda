@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use nodui_kit_core::reactive::Signal;
 use onda_media::AudioData;
-use onda_project::{Id, Project};
+use onda_project::{Id, MAX_OUTPUTS, Project};
 use onda_time::{PPQ, Tick};
 use serde_json::Value;
 
@@ -111,6 +111,8 @@ pub(crate) struct Level {
     pub left: f32,
     pub right: f32,
     pub hold: f32,
+    /// One for every speaker, on buses and the master of a surround mix.
+    pub channels: [f32; MAX_OUTPUTS],
 }
 
 #[derive(Clone)]

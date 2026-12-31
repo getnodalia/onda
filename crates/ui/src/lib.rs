@@ -31,6 +31,7 @@ mod overlays;
 mod prefs;
 mod roll;
 mod shared;
+mod surround;
 mod theme;
 mod widgets;
 

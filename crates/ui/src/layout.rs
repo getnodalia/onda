@@ -128,6 +128,10 @@ fn menu(ui: &mut Ui, app: &mut App) {
                         ui.separator();
                         continue;
                     };
+                    // In a stereo project the mix is already stereo.
+                    if *cmd == Cmd::ExportDownmix && !app.session.project().layout.is_surround() {
+                        continue;
+                    }
                     let mut item = egui::Button::new(cmd.label(lang));
                     if let Some(shortcut) = cmd.shortcut() {
                         item = item.shortcut_text(ui.ctx().format_shortcut(&shortcut));

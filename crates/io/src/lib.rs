@@ -60,34 +60,53 @@ fn name(device: &cpal::Device) -> String {
         .map_or_else(|_| "audio device".into(), |d| d.name().to_owned())
 }
 
-/// The device's configuration at `rate`, preferring floating point.
+/// Most channels Onda plays at once.
+const CHANNELS: usize = 16;
+
+/// The device's configuration at `rate` with at least `wanted` channels when it has one,
+/// preferring floating point.
 fn pick(
     ranges: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
     default: &SupportedStreamConfig,
     rate: u32,
+    wanted: u16,
 ) -> Result<SupportedStreamConfig, IoError> {
-    if default.sample_rate() == rate {
+    if default.sample_rate() == rate && default.channels() >= wanted {
         return Ok(*default);
     }
+    let best = wanted.max(default.channels());
     ranges
         .filter_map(|r| r.try_with_sample_rate(rate))
         .min_by_key(|c| {
             (
+                c.channels() < wanted,
                 c.sample_format() != cpal::SampleFormat::F32,
-                c.channels().abs_diff(default.channels()),
+                c.channels().abs_diff(best),
             )
         })
+        .or_else(|| (default.sample_rate() == rate).then_some(*default))
         .ok_or_else(|| IoError(format!("the audio device cannot run at {rate} Hz")))
 }
 
+/// Which of Onda's channels the device's channel `i` plays. Onda keeps the WAVE order (front,
+/// centre, LFE, rears, sides); ALSA puts the rears before the centre and LFE.
+fn source(i: usize, format: usize, alsa: bool) -> usize {
+    match (alsa && format >= 6, i) {
+        (true, 2 | 3) => i + 2,
+        (true, 4 | 5) => i - 2,
+        _ => i,
+    }
+}
+
 impl Output {
-    /// Play what `processor` makes on the default output, at the project's `rate`.
-    pub fn start(processor: Processor, rate: u32) -> Result<Self, IoError> {
+    /// Play what `processor` makes on the default output, at the project's `rate`. Ask for
+    /// `wanted` channels; a device with fewer than the project's format plays its stereo fold-down.
+    pub fn start(processor: Processor, rate: u32, wanted: u16) -> Result<Self, IoError> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or_else(|| IoError("there is no audio output device".into()))?;
         let default = device.default_output_config()?;
-        let config = pick(device.supported_output_configs()?, &default, rate)?;
+        let config = pick(device.supported_output_configs()?, &default, rate, wanted)?;
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => output::<f32>(&device, config, processor, &failed),
@@ -118,29 +137,45 @@ fn output<T: SizedSample + FromSample<f32>>(
     failed: &Arc<AtomicBool>,
 ) -> Result<cpal::Stream, IoError> {
     let channels = usize::from(config.channels()).max(1);
-    let mut left = [0.0f32; BLOCK];
-    let mut right = [0.0f32; BLOCK];
+    let mut planes = Box::new([[0.0f32; BLOCK]; CHANNELS]);
+    let alsa = cfg!(any(target_os = "linux", target_os = "freebsd"));
     let failed = failed.clone();
     Ok(device.build_output_stream(
         config.config(),
         move |data: &mut [T], _| {
             for block in data.chunks_mut(BLOCK * channels) {
                 let frames = block.len() / channels;
-                let (Some(l), Some(r)) = (left.get_mut(..frames), right.get_mut(..frames)) else {
-                    return;
-                };
-                processor.process(l, r);
-                for ((frame, l), r) in block.chunks_mut(channels).zip(l.iter()).zip(r.iter()) {
-                    if let [only] = frame {
-                        *only = T::from_sample((l + r) * 0.5);
-                        continue;
+                let format = processor.layout().channels();
+                let mut out = planes
+                    .each_mut()
+                    .map(|p| p.get_mut(..frames).unwrap_or_default());
+                if format > 2 && channels >= format {
+                    let Some(out) = out.get_mut(..format) else {
+                        return;
+                    };
+                    processor.process_channels(out);
+                    for (n, frame) in block.chunks_mut(channels).enumerate() {
+                        for (i, sample) in frame.iter_mut().enumerate() {
+                            let from = out.get(source(i, format, alsa));
+                            *sample =
+                                T::from_sample(from.and_then(|c| c.get(n)).map_or(0.0, |x| *x));
+                        }
                     }
-                    for (i, out) in frame.iter_mut().enumerate() {
-                        *out = T::from_sample(match i {
-                            0 => *l,
-                            1 => *r,
-                            _ => 0.0,
-                        });
+                } else {
+                    let [l, r, ..] = &mut out;
+                    processor.process(l, r);
+                    for ((frame, l), r) in block.chunks_mut(channels).zip(l.iter()).zip(r.iter()) {
+                        if let [only] = frame {
+                            *only = T::from_sample((l + r) * 0.5);
+                            continue;
+                        }
+                        for (i, sample) in frame.iter_mut().enumerate() {
+                            *sample = T::from_sample(match i {
+                                0 => *l,
+                                1 => *r,
+                                _ => 0.0,
+                            });
+                        }
                     }
                 }
             }
@@ -181,7 +216,7 @@ impl Recorder {
             .default_input_device()
             .ok_or_else(|| IoError("there is no audio input device".into()))?;
         let default = device.default_input_config()?;
-        let config = pick(device.supported_input_configs()?, &default, rate)?;
+        let config = pick(device.supported_input_configs()?, &default, rate, 1)?;
         let inputs = usize::from(config.channels()).max(1);
         let channels = inputs.min(2);
         // Ten seconds, so a stalled window loses nothing.
@@ -266,4 +301,17 @@ where
         |_| {},
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alsa_gets_the_rears_before_the_centre_and_the_lfe() {
+        let order: Vec<usize> = (0..8).map(|i| source(i, 8, true)).collect();
+        assert_eq!(order, [0, 1, 4, 5, 2, 3, 6, 7]);
+        assert!((0..8).all(|i| source(i, 8, false) == i));
+        assert!((0..2).all(|i| source(i, 2, true) == i));
+    }
 }

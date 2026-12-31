@@ -10,7 +10,7 @@ use common::{Builder, ramp};
 use onda_dsp::EffectKind;
 use onda_engine::{Engine, MediaPool, RenderOptions, live, render};
 use onda_project::{
-    Device, Instrument, InstrumentKind, Lane, Output, Point, Project, Send, Target, Track,
+    Device, Instrument, InstrumentKind, Lane, Layout, Output, Point, Project, Send, Target, Track,
     TrackKind,
 };
 use onda_time::PPQ;
@@ -322,4 +322,138 @@ fn renders_have_no_metronome() {
     let mut b = Builder::default();
     b.audio(0, vec![vec![0.0; 48_000]]);
     assert_eq!(peak(&mix(&b)), 0.0);
+}
+
+/// Every channel of the mix, in the project's format.
+fn all(builder: &Builder) -> Vec<Vec<f32>> {
+    render(&builder.project, &builder.media, RenderOptions::default())
+        .unwrap()
+        .channels
+}
+
+/// The names of the speakers that sound at `frame`.
+fn sounding(layout: Layout, channels: &[Vec<f32>], frame: usize) -> Vec<&'static str> {
+    layout
+        .speakers()
+        .iter()
+        .zip(channels)
+        .filter(|(_, c)| c.get(frame).is_some_and(|x| x.abs() > 1e-6))
+        .map(|(s, _)| s.name)
+        .collect()
+}
+
+#[test]
+fn a_stereo_track_in_surround_keeps_to_the_front_pair() {
+    let mut b = Builder::default();
+    b.audio(0, vec![vec![0.5; 1_000], vec![0.25; 1_000]]);
+    b.project.layout = Layout::Immersive916;
+    let out = all(&b);
+    assert_eq!(out.len(), 16);
+    assert_eq!(sounding(b.project.layout, &out, 500), ["L", "R"]);
+    assert!((out[0][500] - 0.5).abs() < 1e-6 && (out[1][500] - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn the_surround_position_places_a_track_among_the_speakers() {
+    let mut b = Builder::default();
+    let t = b.audio(0, vec![vec![0.5; 1_000]]);
+    b.project.layout = Layout::Immersive714;
+    let place = |b: &mut Builder, pan, front, height, width| {
+        let track = b.get(t);
+        track.pan = pan;
+        track.surround.front = front;
+        track.surround.height = height;
+        track.surround.width = width;
+        sounding(b.project.layout, &all(b), 500)
+    };
+    assert_eq!(place(&mut b, -1.0, -1.0, 0.0, 0.0), ["Lrs"]);
+    assert_eq!(place(&mut b, 1.0, 0.0, 0.0, 0.0), ["Rss"]);
+    assert_eq!(place(&mut b, 0.0, 1.0, 0.0, 0.0), ["C"]);
+    assert_eq!(place(&mut b, -1.0, -1.0, 1.0, 0.0), ["Ltr"]);
+    assert_eq!(place(&mut b, 0.0, -1.0, 0.0, 1.0), ["Lrs", "Rrs"]);
+    // A stereo project ignores where the track was in surround.
+    b.project.layout = Layout::Stereo;
+    let out = all(&b);
+    assert_eq!((out[0][500], out[1][500]), (0.5, 0.5));
+}
+
+#[test]
+fn the_lfe_send_is_low_passed_and_the_downmix_leaves_it_out() {
+    let mut b = Builder::default();
+    let low: Vec<f32> = (0..48_000)
+        .map(|i| (i as f32 * 40.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+        .collect();
+    let high: Vec<f32> = (0..48_000)
+        .map(|i| (i as f32 * 4_000.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+        .collect();
+    let peak = |c: &[f32]| c[24_000..40_000].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    b.project.layout = Layout::Surround51;
+    let t = b.audio(0, vec![low]);
+    b.get(t).surround.lfe_db = 0.0;
+    let out = all(&b);
+    assert!((peak(&out[3]) - 0.5).abs() < 0.02, "{}", peak(&out[3]));
+    let folded = render(
+        &b.project,
+        &b.media,
+        RenderOptions {
+            downmix: true,
+            ..RenderOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(folded.channels.len(), 2);
+    assert!((peak(&folded.channels[0]) - 0.5).abs() < 1e-3);
+
+    let mut b = Builder::default();
+    b.project.layout = Layout::Surround51;
+    let t = b.audio(0, vec![high]);
+    b.get(t).surround.lfe_db = 0.0;
+    assert!(peak(&all(&b)[3]) < 0.001);
+}
+
+#[test]
+fn surround_buses_and_the_master_keep_every_channel() {
+    let mut b = Builder::default();
+    let t = b.audio(0, vec![vec![0.5; 2_000]]);
+    let bus = b.track(TrackKind::Bus);
+    b.project.layout = Layout::Immersive512;
+    b.get(t).output = Output::Bus(bus);
+    b.get(t).pan = 1.0;
+    b.get(t).surround.width = 0.0;
+    b.get(t).surround.front = -1.0;
+    b.get(bus).volume_db = -6.020_6;
+    b.device(bus, "utility", &[]);
+    b.device(0, "utility", &[]);
+    let out = all(&b);
+    assert_eq!(sounding(b.project.layout, &out, 1_000), ["Rs"]);
+    // Both sides of the mono clip meet in one speaker at the same power, then the bus takes 6 dB.
+    let expected = 0.5 * std::f32::consts::SQRT_2 * 0.5;
+    assert!((out[5][1_000] - expected).abs() < 1e-4, "{}", out[5][1_000]);
+}
+
+#[test]
+fn automation_moves_a_track_from_front_to_back() {
+    let mut b = Builder::default();
+    let t = b.audio(0, vec![vec![0.5; 60_000]]);
+    b.project.layout = Layout::Surround71;
+    b.get(t).surround.width = 0.0;
+    b.get(t).lanes.push(Lane {
+        target: Target::Front,
+        points: vec![
+            Point {
+                at: 0,
+                value: 1.0,
+                hold: false,
+            },
+            Point {
+                at: 2 * PPQ,
+                value: -1.0,
+                hold: false,
+            },
+        ],
+    });
+    let out = all(&b);
+    // At 120 BPM two beats are one second.
+    assert_eq!(sounding(b.project.layout, &out, 0), ["C"]);
+    assert_eq!(sounding(b.project.layout, &out, 50_000), ["Lrs", "Rrs"]);
 }

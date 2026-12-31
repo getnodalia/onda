@@ -112,6 +112,43 @@ fn everything() -> Builder {
 }
 
 #[test]
+fn surround_processing_never_allocates() {
+    let mut b = everything();
+    b.project.layout = onda_project::Layout::Immersive916;
+    for track in &mut b.project.tracks {
+        track.surround.lfe_db = -6.0;
+        track.surround.height = 0.3;
+        track.lanes.push(Lane {
+            target: Target::Front,
+            points: vec![
+                Point {
+                    at: 0,
+                    value: 1.0,
+                    hold: false,
+                },
+                Point {
+                    at: PPQ,
+                    value: -1.0,
+                    hold: false,
+                },
+            ],
+        });
+    }
+    b.device(0, "compressor", &[]);
+    let mut engine = Engine::new(&b.project, &b.media).unwrap();
+    engine.play();
+    let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+    let mut out = vec![vec![0.0f32; 512]; 16];
+    let allocations = watched(|| {
+        for _ in 0..50 {
+            engine.process(&mut l, &mut r);
+            engine.process_channels(&mut out);
+        }
+    });
+    assert_eq!(allocations, 0);
+}
+
+#[test]
 fn processing_never_allocates() {
     let b = everything();
     let mut engine = Engine::new(&b.project, &b.media).unwrap();

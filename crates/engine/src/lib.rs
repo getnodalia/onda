@@ -9,6 +9,7 @@ mod build;
 mod instruments;
 mod live;
 mod render;
+mod surround;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,12 +17,15 @@ use std::sync::Arc;
 
 use onda_dsp::{Effect, EffectKind, ParamInfo, db_to_gain, pan_gains};
 use onda_media::AudioData;
-use onda_project::Id;
+use onda_project::{Id, Layout, MAX_OUTPUTS, Surround};
 use onda_time::TempoMap;
+
+use crate::surround::{Matrix, Panner, Position};
 
 pub use instruments::{VOICES, instrument_params};
 pub use live::{Controller, Processor, live};
 pub use render::{RenderOptions, render};
+pub use surround::{Gains, speaker_gains};
 
 /// Audio files by media id, already at the project's sample rate.
 pub type MediaPool = HashMap<Id, Arc<AudioData>>;
@@ -43,8 +47,11 @@ impl std::error::Error for EngineError {}
 /// The level of one strip since it was last read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Level {
+    /// The loudest channel on each side.
     pub left: f32,
     pub right: f32,
+    /// Every channel of the strip, in the order of the format.
+    pub channels: [f32; MAX_OUTPUTS],
 }
 
 #[derive(Debug)]
@@ -132,7 +139,10 @@ impl Curve {
 pub(crate) struct Slot {
     pub device: Id,
     pub kind: EffectKind,
+    /// The effect on the front pair, which is all there is on a stereo strip.
     pub effect: Box<dyn Effect>,
+    /// One more for every other group of channels of a surround strip.
+    pub more: Vec<Box<dyn Effect>>,
     pub info: &'static [ParamInfo],
     pub values: Vec<f32>,
     pub curves: Vec<(usize, Curve)>,
@@ -144,33 +154,90 @@ impl fmt::Debug for Slot {
     }
 }
 
+/// How a surround strip's channels are fed to effects, which are stereo: the pairs together, the
+/// centre and the LFE each on their own.
+pub(crate) fn groups(channels: usize) -> impl Iterator<Item = (usize, usize)> {
+    let front = [(0, 1)].into_iter();
+    let single = [(2, 2), (3, 3)]
+        .into_iter()
+        .take(if channels > 2 { 2 } else { 0 });
+    let rest = (4..channels.saturating_sub(1))
+        .step_by(2)
+        .map(|i| (i, i + 1));
+    front.chain(single).chain(rest)
+}
+
+impl Slot {
+    fn set(&mut self, index: usize, value: f32) {
+        self.effect.set(index, value);
+        for effect in &mut self.more {
+            effect.set(index, value);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.effect.reset();
+        for effect in &mut self.more {
+            effect.reset();
+        }
+    }
+
+    fn run(&mut self, buffers: &mut [[f32; CHUNK]], frames: usize) {
+        let channels = buffers.len();
+        let effects = core::iter::once(&mut self.effect).chain(&mut self.more);
+        for (effect, (a, b)) in effects.zip(groups(channels)) {
+            if a == b {
+                let Some(only) = buffers.get_mut(a) else {
+                    continue;
+                };
+                let mut copy = *only;
+                if let (Some(l), Some(r)) = (only.get_mut(..frames), copy.get_mut(..frames)) {
+                    effect.process(l, r);
+                }
+            } else if let Some((low, high)) = buffers.split_at_mut_checked(b)
+                && let Some(l) = low.get_mut(a).and_then(|c| c.get_mut(..frames))
+                && let Some(r) = high.first_mut().and_then(|c| c.get_mut(..frames))
+            {
+                effect.process(l, r);
+            }
+        }
+    }
+}
+
 /// A delay line that lines up paths with different latencies.
 #[derive(Debug, Default)]
 pub(crate) struct Lag {
-    buffer: Vec<(f32, f32)>,
+    buffer: Vec<f32>,
+    /// Channels in one frame.
+    width: usize,
     at: usize,
 }
 
 impl Lag {
-    pub fn new(samples: usize) -> Self {
+    pub fn new(frames: usize, width: usize) -> Self {
         Self {
-            buffer: vec![(0.0, 0.0); samples],
+            buffer: vec![0.0; frames * width],
+            width,
             at: 0,
         }
     }
 
+    /// Put `frame` in and take the one from `frames` ago out, in place.
     #[inline]
-    fn push(&mut self, frame: (f32, f32)) -> (f32, f32) {
-        let Some(slot) = self.buffer.get_mut(self.at) else {
-            return frame;
+    fn push(&mut self, frame: &mut [f32]) {
+        let start = self.at * self.width;
+        let Some(held) = self.buffer.get_mut(start..start + frame.len()) else {
+            return;
         };
-        let out = core::mem::replace(slot, frame);
-        self.at = (self.at + 1) % self.buffer.len();
-        out
+        held.swap_with_slice(frame);
+        self.at += 1;
+        if self.at * self.width >= self.buffer.len() {
+            self.at = 0;
+        }
     }
 
     fn clear(&mut self) {
-        self.buffer.fill((0.0, 0.0));
+        self.buffer.fill(0.0);
     }
 }
 
@@ -199,14 +266,19 @@ pub(crate) struct Strip {
     pub slots: Vec<Slot>,
     pub volume_db: f32,
     pub pan: f32,
+    pub place: Surround,
     pub audible: bool,
     pub volume_curve: Option<Curve>,
     pub pan_curve: Option<Curve>,
+    /// Front, height, width and LFE level of the surround position.
+    pub place_curves: [Option<Curve>; 4],
+    /// Set on the tracks of a surround mix.
+    pub panner: Option<Panner>,
     pub feeds: Vec<Feed>,
     /// Left and right fader gains at the end of the last chunk.
     pub gain: (f32, f32),
-    pub left: [f32; CHUNK],
-    pub right: [f32; CHUNK],
+    /// The strip's own sound: two channels for a track, the format's for a bus or the master.
+    pub buffers: Vec<[f32; CHUNK]>,
     pub level: Level,
 }
 
@@ -220,20 +292,48 @@ impl Strip {
             .as_ref()
             .and_then(|c| c.value(position))
             .unwrap_or(self.volume_db);
-        let pan = self
-            .pan_curve
+        let gain = db_to_gain(volume.min(onda_project::limits::MAX_VOLUME_DB));
+        // In a surround mix the panner places the track, and a bus has no position of its own.
+        if self.panner.is_some() || self.buffers.len() > 2 {
+            return (gain, gain);
+        }
+        let (l, r) = pan_gains(self.pan_at(position));
+        (l * gain, r * gain)
+    }
+
+    fn pan_at(&self, position: u64) -> f32 {
+        self.pan_curve
             .as_ref()
             .and_then(|c| c.value(position))
-            .unwrap_or(self.pan);
-        let gain = db_to_gain(volume.min(onda_project::limits::MAX_VOLUME_DB));
-        let (l, r) = pan_gains(pan);
-        (l * gain, r * gain)
+            .unwrap_or(self.pan)
+    }
+
+    fn position_at(&self, position: u64) -> Position {
+        let [front, height, width, lfe_db] = &self.place_curves;
+        let value = |curve: &Option<Curve>, set: f32| {
+            curve
+                .as_ref()
+                .and_then(|c| c.value(position))
+                .unwrap_or(set)
+        };
+        Position {
+            pan: self.pan_at(position),
+            place: Surround {
+                front: value(front, self.place.front),
+                height: value(height, self.place.height),
+                width: value(width, self.place.width),
+                lfe_db: value(lfe_db, self.place.lfe_db),
+            },
+        }
     }
 
     /// Fill this strip's buffer with its own sound: clips and instrument.
     fn source(&mut self, position: u64, frames: usize, playing: bool) {
-        let left = self.left.get_mut(..frames).unwrap_or_default();
-        let right = self.right.get_mut(..frames).unwrap_or_default();
+        let [left, right, ..] = self.buffers.as_mut_slice() else {
+            return;
+        };
+        let left = left.get_mut(..frames).unwrap_or_default();
+        let right = right.get_mut(..frames).unwrap_or_default();
         if playing {
             for clip in &self.clips {
                 clip.mix(position, left, right);
@@ -282,18 +382,22 @@ impl Strip {
                 if value != *current {
                     *current = value;
                     slot.effect.set(*index, value);
+                    for effect in &mut slot.more {
+                        effect.set(*index, value);
+                    }
                 }
             }
-            if let (Some(l), Some(r)) = (self.left.get_mut(..frames), self.right.get_mut(..frames))
-            {
-                slot.effect.process(l, r);
-            }
+            slot.run(&mut self.buffers, frames);
         }
     }
 
     /// Jump the automation and faders to `position` without ramps.
     fn settle(&mut self, position: u64) {
         self.gain = self.target_gain(position);
+        let at = self.position_at(position);
+        if let Some(panner) = &mut self.panner {
+            panner.current = panner.target(at);
+        }
         for feed in &mut self.feeds {
             let db = feed
                 .curve
@@ -374,6 +478,11 @@ impl Click {
 pub struct Engine {
     pub(crate) click: Click,
     pub(crate) sample_rate: u32,
+    pub(crate) layout: Layout,
+    /// Each channel's share in the left and right of a stereo fold-down.
+    pub(crate) downmix: Vec<(f32, f32)>,
+    /// The chunk just made, one buffer per channel of the format.
+    pub(crate) out: Box<[[f32; CHUNK]; MAX_OUTPUTS]>,
     /// Strips in mixing order; the master is last.
     pub(crate) strips: Vec<Strip>,
     pub(crate) position: u64,
@@ -385,6 +494,11 @@ pub struct Engine {
 impl Engine {
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// The speaker format of the mix.
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// Samples by which the output is behind the timeline.
@@ -425,10 +539,15 @@ impl Engine {
                 instrument.silence();
             }
             for slot in &mut strip.slots {
-                slot.effect.reset();
+                slot.reset();
             }
             for feed in &mut strip.feeds {
                 feed.lag.clear();
+            }
+            if let Some(panner) = &mut strip.panner {
+                for filter in &mut panner.filter {
+                    filter.reset();
+                }
             }
             strip.level = Level::default();
         }
@@ -463,6 +582,14 @@ impl Engine {
                 continue;
             };
             strip.gain = before.gain;
+            if let (Some(now), Some(then)) = (&mut strip.panner, &mut before.panner)
+                && now.layout == then.layout
+            {
+                // Glide from where it was to where it is set now.
+                now.current = then.current;
+                now.at = then.at;
+                now.filter.swap_with_slice(&mut then.filter);
+            }
             if let (Some(now), Some(then)) = (&mut strip.instrument, &mut before.instrument)
                 && now.adopt(then)
                 && strip.events != before.events
@@ -475,10 +602,17 @@ impl Engine {
                     .slots
                     .iter_mut()
                     .find(|s| s.device == slot.device && s.kind == slot.kind);
-                if let Some(same) = same {
+                if let Some(same) = same
+                    && same.more.len() == slot.more.len()
+                {
                     core::mem::swap(&mut slot.effect, &mut same.effect);
-                    for (index, value) in slot.values.iter().enumerate() {
-                        slot.effect.set(index, *value);
+                    for (mine, theirs) in slot.more.iter_mut().zip(&mut same.more) {
+                        core::mem::swap(mine, theirs);
+                    }
+                    for index in 0..slot.values.len() {
+                        if let Some(&value) = slot.values.get(index) {
+                            slot.set(index, value);
+                        }
                     }
                 }
             }
@@ -489,7 +623,9 @@ impl Engine {
                     .find(|f| f.to == feed.to && f.main == feed.main);
                 if let Some(same) = same {
                     feed.gain = same.gain;
-                    if same.lag.buffer.len() == feed.lag.buffer.len() {
+                    if same.lag.buffer.len() == feed.lag.buffer.len()
+                        && same.lag.width == feed.lag.width
+                    {
                         core::mem::swap(&mut feed.lag, &mut same.lag);
                     }
                 }
@@ -517,56 +653,99 @@ impl Engine {
             .map(|s| (s.id, core::mem::take(&mut s.level)))
     }
 
-    /// Produce the next `left.len()` samples.
+    /// Produce the next `left.len()` samples in stereo; a surround mix is folded down.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let total = left.len().min(right.len());
         let mut done = 0;
         while done < total {
-            let mut frames = (total - done).min(CHUNK);
-            let from = self.position;
-            if self.playing
-                && let Some((start, end)) = self.loop_region
-                && self.position < end
-            {
-                frames = frames.min(usize::try_from(end - self.position).unwrap_or(CHUNK));
-                self.chunk(frames);
-                self.position += frames as u64;
-                if self.position >= end {
-                    self.seek(start);
-                }
-            } else {
-                self.chunk(frames);
-                if self.playing {
-                    self.position = self.position.saturating_add(frames as u64);
-                }
-            }
-            if let (Some(master), Some(l), Some(r)) = (
-                self.strips.last(),
+            let frames = self.advance(total - done);
+            if let (Some(l), Some(r)) = (
                 left.get_mut(done..done + frames),
                 right.get_mut(done..done + frames),
             ) {
-                l.copy_from_slice(master.left.get(..frames).unwrap_or(&[]));
-                r.copy_from_slice(master.right.get(..frames).unwrap_or(&[]));
-            }
-            if self.click.on
-                && self.playing
-                && let (Some(l), Some(r)) = (
-                    left.get_mut(done..done + frames),
-                    right.get_mut(done..done + frames),
-                )
-            {
-                self.click.mix(from, self.sample_rate, l, r);
+                if self.layout.is_surround() {
+                    l.fill(0.0);
+                    r.fill(0.0);
+                    for (channel, &(to_left, to_right)) in self.out.iter().zip(&self.downmix) {
+                        for ((l, r), &x) in l.iter_mut().zip(r.iter_mut()).zip(channel) {
+                            *l += x * to_left;
+                            *r += x * to_right;
+                        }
+                    }
+                } else {
+                    let [first, second, ..] = &*self.out;
+                    l.copy_from_slice(first.get(..frames).unwrap_or(&[]));
+                    r.copy_from_slice(second.get(..frames).unwrap_or(&[]));
+                }
             }
             done += frames;
         }
     }
 
+    /// Produce the next samples with one buffer for every channel of [`Engine::layout`]. Buffers
+    /// beyond the format's channels are filled with silence.
+    pub fn process_channels<B: AsMut<[f32]>>(&mut self, out: &mut [B]) {
+        let total = out.iter_mut().map(|b| b.as_mut().len()).min().unwrap_or(0);
+        let channels = self.layout.channels();
+        let mut done = 0;
+        while done < total {
+            let frames = self.advance(total - done);
+            for (i, buffer) in out.iter_mut().enumerate() {
+                let Some(to) = buffer.as_mut().get_mut(done..done + frames) else {
+                    continue;
+                };
+                match self.out.get(i).filter(|_| i < channels) {
+                    Some(from) => to.copy_from_slice(from.get(..frames).unwrap_or(&[])),
+                    None => to.fill(0.0),
+                }
+            }
+            done += frames;
+        }
+    }
+
+    /// Make the next chunk, at most `limit` samples long, into `self.out`.
+    fn advance(&mut self, limit: usize) -> usize {
+        let mut frames = limit.min(CHUNK);
+        let from = self.position;
+        if self.playing
+            && let Some((start, end)) = self.loop_region
+            && self.position < end
+        {
+            frames = frames.min(usize::try_from(end - self.position).unwrap_or(CHUNK));
+            self.chunk(frames);
+            self.position += frames as u64;
+            if self.position >= end {
+                self.seek(start);
+            }
+        } else {
+            self.chunk(frames);
+            if self.playing {
+                self.position = self.position.saturating_add(frames as u64);
+            }
+        }
+        if let Some(master) = self.strips.last() {
+            for (out, buffer) in self.out.iter_mut().zip(&master.buffers) {
+                *out = *buffer;
+            }
+        }
+        if self.click.on
+            && self.playing
+            && let [left, right, ..] = &mut *self.out
+            && let (Some(l), Some(r)) = (left.get_mut(..frames), right.get_mut(..frames))
+        {
+            self.click.mix(from, self.sample_rate, l, r);
+        }
+        frames
+    }
+
     fn chunk(&mut self, frames: usize) {
         let (position, playing) = (self.position, self.playing);
         for strip in &mut self.strips {
-            strip.left.fill(0.0);
-            strip.right.fill(0.0);
+            for buffer in &mut strip.buffers {
+                buffer.fill(0.0);
+            }
         }
+        let speakers = self.layout.speakers();
         for i in 0..self.strips.len() {
             // Strips only feed later ones, so the borrow splits cleanly.
             let (done, later) = self.strips.split_at_mut(i + 1);
@@ -582,21 +761,40 @@ impl Engine {
                 (target.0 - from.0) / frames as f32,
                 (target.1 - from.1) / frames as f32,
             );
-            let mut post = [(0.0f32, 0.0f32); CHUNK];
-            let mut level = strip.level;
-            for (n, (out, (&l, &r))) in post
-                .iter_mut()
-                .zip(strip.left.iter().zip(&strip.right))
-                .take(frames)
-                .enumerate()
-            {
-                let k = (n + 1) as f32;
-                *out = (l * (from.0 + step.0 * k), r * (from.1 + step.1 * k));
-                level.left = level.left.max(out.0.abs());
-                level.right = level.right.max(out.1.abs());
+            let channels = strip.buffers.len().min(MAX_OUTPUTS);
+            let mut post = [[0.0f32; CHUNK]; MAX_OUTPUTS];
+            for (c, (out, buffer)) in post.iter_mut().zip(&strip.buffers).enumerate() {
+                let (from, step) = if c % 2 == 0 {
+                    (from.0, step.0)
+                } else {
+                    (from.1, step.1)
+                };
+                let mut peak = 0.0f32;
+                for (n, (out, &x)) in out.iter_mut().zip(buffer).take(frames).enumerate() {
+                    *out = x * (from + step * (n + 1) as f32);
+                    peak = peak.max(out.abs());
+                }
+                if let Some(level) = strip.level.channels.get_mut(c) {
+                    *level = level.max(peak);
+                }
+                let side = if channels > 2 {
+                    speakers.get(c).map_or(0.0, |s| s.x)
+                } else if c == 0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                if side <= 0.0 {
+                    strip.level.left = strip.level.left.max(peak);
+                }
+                if side >= 0.0 {
+                    strip.level.right = strip.level.right.max(peak);
+                }
             }
-            strip.level = level;
             strip.gain = target;
+
+            let at = strip.position_at(position);
+            let placing = strip.panner.as_mut().map(|p| (p.current, p.target(at)));
 
             for feed in &mut strip.feeds {
                 let goal = if !strip.audible {
@@ -621,30 +819,79 @@ impl Engine {
                 else {
                     continue;
                 };
+                let source = if feed.pre_fader { None } else { Some(&post) };
                 for n in 0..frames {
                     let gain = start + step * (n + 1) as f32;
-                    let frame = if feed.pre_fader {
-                        (
-                            strip.left.get(n).copied().unwrap_or(0.0),
-                            strip.right.get(n).copied().unwrap_or(0.0),
-                        )
-                    } else {
-                        post.get(n).copied().unwrap_or_default()
-                    };
-                    let (l, r) = feed.lag.push((frame.0 * gain, frame.1 * gain));
-                    if let (Some(a), Some(b)) = (to.left.get_mut(n), to.right.get_mut(n)) {
-                        *a += l;
-                        *b += r;
+                    let mut frame = [0.0f32; MAX_OUTPUTS];
+                    for (c, out) in frame.iter_mut().enumerate().take(channels) {
+                        let buffer = match source {
+                            Some(post) => post.get(c),
+                            None => strip.buffers.get(c),
+                        };
+                        *out = buffer.and_then(|b| b.get(n)).copied().unwrap_or(0.0) * gain;
+                    }
+                    let frame = frame.get_mut(..channels).unwrap_or_default();
+                    feed.lag.push(frame);
+                    match (&placing, frame) {
+                        (Some((was, goes)), [left, right]) => {
+                            let t = (n + 1) as f32 / frames as f32;
+                            place(&mut to.buffers, n, (*left, *right), was, goes, t);
+                            // The LFE is a send of the main output, not of the other sends.
+                            if feed.main
+                                && let Some(panner) = &mut strip.panner
+                                && let Some(lfe) = panner.lfe
+                                && (was.lfe > 0.0 || goes.lfe > 0.0)
+                            {
+                                let level = was.lfe + (goes.lfe - was.lfe) * t;
+                                let low = panner.low_pass((*left + *right) * 0.5 * level);
+                                if let Some(out) =
+                                    to.buffers.get_mut(lfe).and_then(|b| b.get_mut(n))
+                                {
+                                    *out += low;
+                                }
+                            }
+                        }
+                        (_, frame) => {
+                            for (buffer, &x) in to.buffers.iter_mut().zip(frame.iter()) {
+                                if let Some(out) = buffer.get_mut(n) {
+                                    *out += x;
+                                }
+                            }
+                        }
                     }
                 }
             }
-            // The master has no feeds: its buffer is the output, so apply its fader in place.
+            if let (Some(panner), Some((_, goes))) = (&mut strip.panner, placing) {
+                panner.current = goes;
+            }
+            // The master has no feeds: its buffers are the output, so apply its fader in place.
             if strip.feeds.is_empty() {
-                for ((l, r), out) in strip.left.iter_mut().zip(&mut strip.right).zip(post) {
-                    *l = out.0;
-                    *r = out.1;
+                for (buffer, out) in strip.buffers.iter_mut().zip(&post) {
+                    *buffer = *out;
                 }
             }
+        }
+    }
+}
+
+/// Add one stereo sample into every channel, `t` of the way from one set of gains to the next.
+#[inline]
+fn place(
+    buffers: &mut [[f32; CHUNK]],
+    n: usize,
+    (left, right): (f32, f32),
+    was: &Matrix,
+    goes: &Matrix,
+    t: f32,
+) {
+    let gains = was
+        .left
+        .iter()
+        .zip(&goes.left)
+        .zip(was.right.iter().zip(&goes.right));
+    for (buffer, ((&l0, &l1), (&r0, &r1))) in buffers.iter_mut().zip(gains) {
+        if let Some(out) = buffer.get_mut(n) {
+            *out += left * (l0 + (l1 - l0) * t) + right * (r0 + (r1 - r0) * t);
         }
     }
 }

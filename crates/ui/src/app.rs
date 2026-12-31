@@ -101,6 +101,8 @@ struct Audio {
     controller: Controller,
     output: Output,
     rate: u32,
+    /// Channels asked of the device.
+    wanted: u16,
 }
 
 struct Take {
@@ -349,8 +351,22 @@ impl App {
 
     fn load_engine(&mut self) {
         let rate = self.session.project().sample_rate;
-        if self.audio.as_ref().is_some_and(|a| a.rate != rate) {
+        let wanted = self.wanted_channels();
+        let reopen = self
+            .audio
+            .as_ref()
+            .filter(|a| a.rate != rate || wanted > a.wanted)
+            .map(|a| (a.controller.playing(), a.controller.position()));
+        if let Some((playing, position)) = reopen {
+            self.parked = position;
             self.audio = None;
+            if playing
+                && self.start_audio()
+                && let Some(audio) = &self.audio
+            {
+                audio.controller.play();
+                return;
+            }
         }
         let engine = match self.session.engine() {
             Ok(engine) => engine,
@@ -375,6 +391,10 @@ impl App {
         })
     }
 
+    fn wanted_channels(&self) -> u16 {
+        u16::try_from(self.session.project().layout.channels()).unwrap_or(2)
+    }
+
     /// Open the audio output, once something needs to be heard.
     fn start_audio(&mut self) -> bool {
         if self.audio.as_ref().is_some_and(|a| !a.output.failed()) {
@@ -382,8 +402,9 @@ impl App {
         }
         self.audio = None;
         let rate = self.session.project().sample_rate;
+        let wanted = self.wanted_channels();
         let (controller, processor) = live();
-        match Output::start(processor, rate) {
+        match Output::start(processor, rate, wanted) {
             Ok(output) => {
                 if let Ok(engine) = self.session.engine() {
                     controller.load(engine);
@@ -395,6 +416,7 @@ impl App {
                     controller,
                     output,
                     rate,
+                    wanted,
                 });
                 self.audio_error = None;
                 true
@@ -405,6 +427,41 @@ impl App {
                 self.fail(message);
                 false
             }
+        }
+    }
+
+    /// Ask for a file and write the mix there, folded down to stereo when `downmix`.
+    fn export_mix(&mut self, downmix: bool) {
+        let lang = self.lang();
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(lang.tr("Export mix"))
+            .add_filter("WAV", &["wav"]);
+        // AIFF and FLAC are written in stereo only.
+        if downmix || !self.session.project().layout.is_surround() {
+            dialog = dialog
+                .add_filter("AIFF", &["aiff"])
+                .add_filter("FLAC", &["flac"]);
+        }
+        let Some(path) = dialog
+            .set_file_name(format!("{}.wav", self.project_name()))
+            .save_file()
+        else {
+            return;
+        };
+        let params = json!({ "path": path.to_string_lossy(), "downmix": downmix });
+        let Some(out) = self.execute("file.export", &params) else {
+            return;
+        };
+        let peak = out
+            .get("sample_peak_dbfs")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let clipped = out.get("clipped").and_then(Value::as_bool).unwrap_or(false);
+        let text = format!("{} ({peak:.1} dBFS)", lang.tr("Exported."));
+        if clipped {
+            self.fail(format!("{text} {}", lang.tr("The mix clips.")));
+        } else {
+            self.info(text);
         }
     }
 
@@ -811,30 +868,8 @@ impl App {
                     self.execute("midi.import", &params);
                 }
             }
-            Cmd::Export => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title(lang.tr("Export mix"))
-                    .add_filter("WAV", &["wav"])
-                    .add_filter("AIFF", &["aiff"])
-                    .add_filter("FLAC", &["flac"])
-                    .set_file_name(format!("{}.wav", self.project_name()))
-                    .save_file()
-                    && let Some(out) =
-                        self.execute("file.export", &json!({ "path": path.to_string_lossy() }))
-                {
-                    let peak = out
-                        .get("sample_peak_dbfs")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let clipped = out.get("clipped").and_then(Value::as_bool).unwrap_or(false);
-                    let text = format!("{} ({peak:.1} dBFS)", lang.tr("Exported."));
-                    if clipped {
-                        self.fail(format!("{text} {}", lang.tr("The mix clips.")));
-                    } else {
-                        self.info(text);
-                    }
-                }
-            }
+            Cmd::Export => self.export_mix(false),
+            Cmd::ExportDownmix => self.export_mix(true),
             Cmd::ExportMidi => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(lang.tr("Export MIDI"))
@@ -1270,13 +1305,20 @@ impl App {
                 // Peaks fall back over a few frames; the highest one stays longer.
                 let left = quiet(level.left.max(old.map_or(0.0, |m| m.left) * 0.85));
                 let right = quiet(level.right.max(old.map_or(0.0, |m| m.right) * 0.85));
-                let hold = quiet(left.max(right).max(old.map_or(0.0, |m| m.hold) * 0.985));
+                let mut channels = level.channels;
+                for (i, value) in channels.iter_mut().enumerate() {
+                    let old = old.and_then(|m| m.channels.get(i)).map_or(0.0, |x| *x);
+                    *value = quiet(value.max(old * 0.85));
+                }
+                let peak = channels.iter().fold(left.max(right), |a, &x| a.max(x));
+                let hold = quiet(peak.max(old.map_or(0.0, |m| m.hold) * 0.985));
                 moving |= hold > 0.0;
                 meters.push(Level {
                     track: track.id,
                     left,
                     right,
                     hold,
+                    channels,
                 });
             }
         }

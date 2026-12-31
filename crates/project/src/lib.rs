@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod file;
+mod layout;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ use onda_time::{TempoMap, Tick};
 use serde::{Deserialize, Serialize};
 
 pub use file::{EXTENSION, FORMAT, FORMAT_VERSION, MAX_PROJECT_BYTES, from_json, to_json};
+pub use layout::{Layout, MAX_OUTPUTS, Speaker};
 pub use validate::{Invalid, limits};
 
 /// Identifies a track, clip, device or media entry within its project.
@@ -23,6 +25,9 @@ pub type Id = u64;
 pub struct Project {
     pub name: String,
     pub sample_rate: u32,
+    /// The speaker format of the mix.
+    #[serde(default)]
+    pub layout: Layout,
     pub tempo: TempoMap,
     pub tracks: Vec<Track>,
     pub master: Track,
@@ -74,6 +79,34 @@ pub struct Send {
     pub pre_fader: bool,
 }
 
+/// A track's place in a surround mix. Left and right is the track's pan.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surround {
+    /// From the back (-1) to the front (1).
+    pub front: f32,
+    /// From ear level (0) to overhead (1).
+    pub height: f32,
+    /// How far apart the two sides of a stereo source are placed: 0 to 1.
+    pub width: f32,
+    /// Level of the send to the low-frequency channel; [`SILENT_DB`] and below is off.
+    pub lfe_db: f32,
+}
+
+/// The level that means a send is off.
+pub const SILENT_DB: f32 = -96.0;
+
+impl Default for Surround {
+    fn default() -> Self {
+        Self {
+            front: 1.0,
+            height: 0.0,
+            width: 1.0,
+            lfe_db: SILENT_DB,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: Id,
@@ -85,6 +118,9 @@ pub struct Track {
     /// -1 left, 1 right.
     #[serde(default)]
     pub pan: f32,
+    /// Where the track sits in a surround mix, besides left and right.
+    #[serde(default)]
+    pub surround: Surround,
     #[serde(default)]
     pub mute: bool,
     #[serde(default)]
@@ -114,6 +150,7 @@ impl Track {
             kind,
             volume_db: 0.0,
             pan: 0.0,
+            surround: Surround::default(),
             mute: false,
             solo: false,
             arm: false,
@@ -251,8 +288,19 @@ pub struct Note {
 pub enum Target {
     Volume,
     Pan,
+    /// Surround position from back to front.
+    Front,
+    /// Surround height.
+    Height,
+    /// Surround width of a stereo source.
+    Width,
+    /// Level of the send to the LFE channel.
+    Lfe,
     Send(Id),
-    Param { device: Id, param: String },
+    Param {
+        device: Id,
+        param: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -322,6 +370,7 @@ impl Project {
         Self {
             name: name.into(),
             sample_rate: sample_rate.clamp(validate::limits::MIN_SAMPLE_RATE, 384_000),
+            layout: Layout::Stereo,
             tempo: TempoMap::default(),
             tracks: Vec::new(),
             master: Track::new(0, "Master", TrackKind::Master, [0x9A, 0x9A, 0x9A]),

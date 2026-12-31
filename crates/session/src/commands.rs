@@ -6,10 +6,10 @@ use std::path::Path;
 
 use onda_dsp::{EffectKind, LoudnessMeter, ParamInfo, true_peak};
 use onda_engine::{RenderOptions, instrument_params, render};
-use onda_media::{FileFormat, SampleFormat};
+use onda_media::{AudioData, FileFormat, SampleFormat};
 use onda_project::{
-    AudioClip, Clip, Content, Device, Id, Instrument, InstrumentKind, Lane, LoopRegion, Marker,
-    MidiClip, Note, Output, PALETTE, Point, Project, Send, Target, Track, TrackKind,
+    AudioClip, Clip, Content, Device, Id, Instrument, InstrumentKind, Lane, Layout, LoopRegion,
+    Marker, MidiClip, Note, Output, PALETTE, Point, Project, Send, Target, Track, TrackKind,
 };
 use onda_time::{PPQ, Tick, TimeSignature, clamp_milli_bpm};
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ commands! {
     "file.open", "Open project", "path, recover?, untitled? (recovered work with no file yet)";
     "file.save", "Save project", "path?";
     "file.stems", "Export stems", "path (folder), format? (wav flac aiff)";
-    "file.export", "Export mix", "path (.wav .aiff .flac), bits? (16 24 32 32f), start?, end?";
+    "file.export", "Export mix", "path (.wav .aiff .flac), bits? (16 24 32 32f), start?, end?, downmix? (fold surround to stereo)";
     "media.import", "Import audio", "path, track?, at?";
     "midi.import", "Import MIDI file", "path, at?";
     "midi.export", "Export MIDI file", "path";
@@ -48,7 +48,7 @@ commands! {
     "edit.redo", "Redo", "";
     "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm)";
     "track.remove", "Delete track", "track";
-    "track.set", "Change track", "track, name?, color? ([r,g,b]), volume_db?, pan?, mute?, solo?, arm?, output? (\"master\" or a bus id)";
+    "track.set", "Change track", "track, name?, color? ([r,g,b]), volume_db?, pan?, mute?, solo?, arm?, output? (\"master\" or a bus id), front? (-1 back..1 front), height? (0..1), width? (0..1), lfe_db?";
     "track.move", "Move track", "track, index";
     "track.duplicate", "Duplicate track", "track";
     "send.set", "Set send", "track, bus, level_db?, pre_fader?, remove?";
@@ -73,13 +73,14 @@ commands! {
     "note.set", "Change note", "clip, at, pitch, new_at?, new_pitch?, length?, velocity?";
     "midi.quantize", "Quantize notes", "clip, grid, strength? (0..1)";
     "midi.transpose", "Transpose notes", "clip, semitones";
-    "automation.set", "Set automation point", "track, target (volume pan send:ID param:DEVICE:NAME), at, value, hold?";
+    "automation.set", "Set automation point", "track, target (volume pan front height width lfe send:ID param:DEVICE:NAME), at, value, hold?";
     "automation.remove", "Remove automation", "track, target, at?";
     "tempo.set", "Set tempo", "bpm, at?";
     "tempo.signature", "Set time signature", "beats, unit";
     "marker.add", "Add marker", "at, name?";
     "marker.remove", "Remove marker", "at";
     "loop.set", "Set loop", "start, end, enabled?";
+    "project.layout", "Change output format", "layout (2.0 5.1 7.1 5.1.2 5.1.4 7.1.2 7.1.4 7.1.6 9.1.4 9.1.6)";
     "analyze.loudness", "Measure loudness", "";
     "project.info", "Describe project", "";
 }
@@ -216,6 +217,10 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
     match (parts.next(), parts.next(), parts.next()) {
         (Some("volume"), None, None) => Ok(Target::Volume),
         (Some("pan"), None, None) => Ok(Target::Pan),
+        (Some("front"), None, None) => Ok(Target::Front),
+        (Some("height"), None, None) => Ok(Target::Height),
+        (Some("width"), None, None) => Ok(Target::Width),
+        (Some("lfe"), None, None) => Ok(Target::Lfe),
         (Some("send"), Some(id), None) => id
             .parse()
             .map(Target::Send)
@@ -227,7 +232,9 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
             }),
             Err(_) => err("param:DEVICE:NAME needs an effect id"),
         },
-        _ => err("the target is volume, pan, send:ID or param:DEVICE:NAME"),
+        _ => err(
+            "the target is volume, pan, front, height, width, lfe, send:ID or param:DEVICE:NAME",
+        ),
     }
 }
 
@@ -503,6 +510,19 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             }
             if let Some(pan) = p.opt_number("pan")? {
                 track.pan = (pan as f32).clamp(-1.0, 1.0);
+            }
+            if let Some(front) = p.opt_number("front")? {
+                track.surround.front = (front as f32).clamp(-1.0, 1.0);
+            }
+            if let Some(height) = p.opt_number("height")? {
+                track.surround.height = (height as f32).clamp(0.0, 1.0);
+            }
+            if let Some(width) = p.opt_number("width")? {
+                track.surround.width = (width as f32).clamp(0.0, 1.0);
+            }
+            if let Some(db) = p.opt_number("lfe_db")? {
+                track.surround.lfe_db =
+                    (db as f32).clamp(onda_dsp::SILENCE_DB, onda_project::limits::MAX_VOLUME_DB);
             }
             if let Some(v) = p.opt_bool("mute")? {
                 track.mute = v;
@@ -937,6 +957,17 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             project.markers.retain(|m| m.at != at);
             Ok(json!({}))
         }
+        "project.layout" => {
+            let name = p.str("layout")?;
+            project.layout = Layout::from_id(name).map_or_else(
+                || {
+                    let all: Vec<_> = Layout::ALL.iter().map(|l| l.id()).collect();
+                    err(format!("no format {name:?}; there is {}", all.join(", ")))
+                },
+                Ok,
+            )?;
+            Ok(json!({}))
+        }
         "loop.set" => {
             let (start, end) = (p.time("start")?, p.time("end")?);
             if end <= start {
@@ -978,12 +1009,18 @@ fn export(session: &mut Session, p: &Params) -> Result<Value, CommandError> {
     let options = RenderOptions {
         start: at("start")?.unwrap_or(0),
         end: at("end")?,
+        downmix: p.opt_bool("downmix")?.unwrap_or(false),
     };
     let audio = render(project, session.media(), options)?;
     if audio.frames() == 0 {
         return err("there is nothing to export in that range");
     }
-    onda_media::write_file(path, &audio, format, sample)?;
+    let layout = if options.downmix {
+        Layout::Stereo
+    } else {
+        project.layout
+    };
+    write_mix(path, &audio, format, sample, layout)?;
     let peak = audio
         .channels
         .iter()
@@ -991,16 +1028,39 @@ fn export(session: &mut Session, p: &Params) -> Result<Value, CommandError> {
         .fold(0.0f32, |m, x| m.max(x.abs()));
     Ok(json!({
         "path": path,
+        "layout": layout.id(),
         "seconds": audio.seconds(),
         "sample_peak_dbfs": onda_dsp::gain_to_db(peak),
         "clipped": !sample.is_float() && peak > 1.0,
     }))
 }
 
+/// Write a mix in `layout`. A surround WAV says which speakers its channels are for, where the
+/// format can.
+pub(crate) fn write_mix(
+    path: &Path,
+    audio: &AudioData,
+    format: FileFormat,
+    sample: SampleFormat,
+    layout: Layout,
+) -> Result<(), CommandError> {
+    if !layout.is_surround() {
+        onda_media::write_file(path, audio, format, sample)?;
+        return Ok(());
+    }
+    if format != FileFormat::Wav {
+        return err("export surround mixes to .wav, or fold them down to stereo");
+    }
+    let data = onda_media::encode_wav(audio, sample, layout.wav_mask())?;
+    onda_media::write_atomic(path, &data)?;
+    Ok(())
+}
+
 fn loudness(session: &Session) -> Result<Value, CommandError> {
     let audio = render(session.project(), session.media(), RenderOptions::default())?;
     let channels: Vec<&[f32]> = audio.channels.iter().map(Vec::as_slice).collect();
-    let mut meter = LoudnessMeter::new(audio.sample_rate, channels.len());
+    let weights = session.project().layout.loudness_weights();
+    let mut meter = LoudnessMeter::with_weights(audio.sample_rate, weights);
     meter.push(&channels);
     let report = meter.report();
     let sample_peak = audio
@@ -1034,6 +1094,7 @@ fn info_json(session: &Session) -> Value {
                 "kind": t.kind,
                 "volume_db": t.volume_db,
                 "pan": t.pan,
+                "surround": t.surround,
                 "effects": t.inserts.iter().map(|d| json!({ "id": d.id, "kind": d.kind })).collect::<Vec<_>>(),
                 "clips": t.clips.iter().map(|c| json!({
                     "id": c.id,
@@ -1048,6 +1109,7 @@ fn info_json(session: &Session) -> Value {
     json!({
         "name": project.name,
         "sample_rate": project.sample_rate,
+        "layout": project.layout.id(),
         "bpm": project.tempo.milli_bpm_at(0) as f64 / 1000.0,
         "signature": [project.tempo.signature.beats, project.tempo.signature.unit],
         "beats": project.end_sample() as f64 / f64::from(project.sample_rate)

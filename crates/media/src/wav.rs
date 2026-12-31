@@ -130,7 +130,13 @@ fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
     }
 }
 
-pub fn encode(audio: &AudioData, sample: SampleFormat) -> Result<Vec<u8>, MediaError> {
+/// Encode as WAV. `mask` says which speakers the channels are for; without it one is chosen from
+/// the channel count.
+pub fn encode(
+    audio: &AudioData,
+    sample: SampleFormat,
+    mask: Option<u32>,
+) -> Result<Vec<u8>, MediaError> {
     let channels = audio.channels.len();
     let frames = audio.frames();
     let bytes = usize::from(sample.bits() / 8);
@@ -152,12 +158,12 @@ pub fn encode(audio: &AudioData, sample: SampleFormat) -> Result<Vec<u8>, MediaE
     if extensible {
         fmt.extend_from_slice(&22u16.to_le_bytes());
         fmt.extend_from_slice(&sample.bits().to_le_bytes());
-        let mask: u32 = match channels {
+        let mask = mask.unwrap_or(match channels {
             1 => 0x4,
             2 => 0x3,
             6 => 0x3F,
             _ => 0,
-        };
+        });
         fmt.extend_from_slice(&mask.to_le_bytes());
         fmt.extend_from_slice(&tag.to_le_bytes());
         fmt.extend_from_slice(&GUID_TAIL);
