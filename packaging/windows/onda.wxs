@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Onda" Manufacturer="Nodalia" Version="$(var.Version)" UpgradeCode="C7EA8151-CCAF-4398-A688-7AF01BEA7C81" Scope="perUserOrMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="Onda: record, edit, sequence and mix audio and MIDI" Manufacturer="Nodalia" />
+    <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
+    <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
+         (MSI versions are numeric, so 1.2.3-rc.1 and 1.2.3-rc.2 are both 1.2.3). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Onda is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="OndaIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="OndaIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://getnodalia.com/onda" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://getnodalia.com/onda" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/getnodalia/onda/issues" />
+
+    <!-- Shared native setup UI (installer-ui.wxs), including install/uninstall completion. -->
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="NodaliaSuiteFolder" Name="Nodalia">
+        <Directory Id="INSTALLFOLDER" Name="Onda" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Onda" Level="1">
+      <ComponentGroupRef Id="OndaFiles" />
+      <ComponentGroupRef Id="NodaliaInstallerSettings" />
+    </Feature>
+    <!-- Shared full UI; app installation policy remains below. -->
+    <UIRef Id="NodaliaInstallerUI" />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="OndaFiles" Directory="INSTALLFOLDER">
+      <Component Id="OndaApp" Guid="E6955A8D-5E41-462E-8CA8-DA47321FB14E">
+        <!-- onda.exe is the desktop app. -->
+        <File Id="OndaExe" Source="$(var.BinDir)\onda.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Onda" Description="Onda: record, edit, sequence and mix audio and MIDI" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="OndaIcon.ico" IconIndex="0" />
+        </File>
+        <!-- A ProgId icon must be a File: onda.exe carries no icon resource of its own yet. -->
+        <File Id="OndaIconFile" Name="onda.ico" Source="$(var.IconPath)" />
+
+        <!-- .ond: Onda's own project format; Onda is its default app. -->
+        <ProgId Id="Onda.Project" Description="Onda Project" Icon="OndaIconFile" IconIndex="0">
+          <Extension Id="ond" ContentType="application/x-onda">
+            <Verb Id="open" Command="Open" TargetFile="OndaExe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+
+        <!-- "Open with" app list and the Run dialog (Win+R "onda"). -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\onda.exe" Name="FriendlyAppName" Value="Onda" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\onda.exe\shell\open\command" Value="&quot;[#OndaExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\onda.exe\SupportedTypes" Name=".ond" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\onda.exe" Value="[#OndaExe]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Onda" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+      </Component>
+
+      <Component Id="OndaCli" Guid="8345F650-7E05-4B7D-A782-FD9E6EE3D32C">
+        <File Id="OndaCliExe" Source="$(var.BinDir)\onda-cli.exe" KeyPath="yes" />
+      </Component>
+      <!-- Onda looks for the plug-in host beside its own program. -->
+      <Component Id="OndaPluginHost" Guid="9407D068-6164-4C5E-9CC2-C9E8AF37F9B3">
+        <File Id="OndaPluginHostExe" Source="$(var.BinDir)\onda-plugin-host.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

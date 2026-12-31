@@ -167,6 +167,20 @@ pub fn host_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// A command for the host. The host is a console program and the app is not, so on Windows it would
+/// otherwise open a console window each time it starts.
+pub(crate) fn host_command(host: &Path) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(host);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Why a file could not be described.
 struct Problem {
     reason: String,
@@ -189,7 +203,7 @@ pub fn describe(host: &Path, file: &Path, timeout: Duration) -> Result<FileRepor
 }
 
 fn ask(host: &Path, file: &Path, timeout: Duration) -> Result<FileReport, Problem> {
-    let mut child = Command::new(host)
+    let mut child = host_command(host)
         .arg("describe")
         .arg(file)
         .stdin(Stdio::null())

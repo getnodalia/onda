@@ -4,7 +4,7 @@
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{Reply, Request, TOKEN_BYTES, TOKEN_VARIABLE};
@@ -72,7 +72,7 @@ impl Client {
             .map_err(|e| format!("no connection for the plug-in host: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let secret = token();
-        let mut child = Command::new(host)
+        let mut child = crate::host_command(host)
             .arg("run")
             .arg(port.to_string())
             .env(TOKEN_VARIABLE, hex(&secret))

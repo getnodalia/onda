@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened-runtime entitlements for onda-plugin-host, the only program of Onda's that loads other
+     people's code. -->
+<plist version="1.0">
+<dict>
+  <!-- CLAP plug-ins are signed by their own makers, or not at all: library validation refuses them. -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>
