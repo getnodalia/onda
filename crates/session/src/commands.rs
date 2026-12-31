@@ -86,7 +86,7 @@ commands! {
     "project.layout", "Change output format", "layout (2.0 5.1 7.1 5.1.2 5.1.4 7.1.2 7.1.4 7.1.6 9.1.4 9.1.6)";
     "analyze.loudness", "Measure loudness", "";
     "clip.notes", "List notes", "clip";
-    "project.catalog", "List effects and instruments, with their settings", "";
+    "project.catalog", "List effects and instruments, with their settings", "plugin?";
     "project.info", "Describe project", "";
 }
 
@@ -162,7 +162,7 @@ pub(crate) fn execute(
         "analyze.loudness" => loudness(session),
         "automation.targets" => targets(session.project(), p.id("track")?, session.plugins()),
         "project.info" => Ok(info_json(session)),
-        "project.catalog" => Ok(catalog_json(session.plugins())),
+        "project.catalog" => catalog_json(session.plugins(), p.opt_str("plugin")?),
         "clip.notes" => notes_json(session.project(), p.id("clip")?),
         _ => {
             // Out of the way while the project is changed, then back.
@@ -1279,25 +1279,42 @@ fn param_json(params: &[ParamInfo]) -> Vec<Value> {
         .collect()
 }
 
+/// Every plug-in, without its settings: there can be hundreds, with hundreds of settings each.
 fn plugins_json(plugins: &dyn Externals) -> Vec<Value> {
     plugins
         .kinds()
         .iter()
         .filter_map(|kind| {
             let found = plugins.describe(kind)?;
-            Some(json!({
-                "kind": kind,
-                "name": found.name,
-                "instrument": found.instrument,
-                "params": found.params.iter().map(|p| json!({
-                    "id": p.id, "name": p.name, "min": p.min, "max": p.max, "default": p.default,
-                })).collect::<Vec<_>>(),
-            }))
+            Some(json!({ "kind": kind, "name": found.name, "instrument": found.instrument }))
         })
         .collect()
 }
 
-fn catalog_json(plugins: Option<&dyn Externals>) -> Value {
+/// One plug-in with its settings.
+fn plugin_json(plugins: Option<&dyn Externals>, kind: &str) -> Result<Value, CommandError> {
+    let Some(found) = plugins.and_then(|p| p.describe(kind)) else {
+        return err(format!("there is no plug-in {kind:?}"));
+    };
+    let params: Vec<Value> = found
+        .params
+        .iter()
+        .map(|p| {
+            json!({ "id": p.id, "name": p.name, "min": p.min, "max": p.max, "default": p.default })
+        })
+        .collect();
+    Ok(json!({
+        "kind": kind,
+        "name": found.name,
+        "instrument": found.instrument,
+        "params": params,
+    }))
+}
+
+fn catalog_json(plugins: Option<&dyn Externals>, one: Option<&str>) -> Result<Value, CommandError> {
+    if let Some(kind) = one {
+        return plugin_json(plugins, kind);
+    }
     let effects: Vec<Value> = EffectKind::ALL
         .iter()
         .map(|k| json!({ "kind": k.id(), "name": k.name(), "params": param_json(k.params()) }))
@@ -1307,7 +1324,7 @@ fn catalog_json(plugins: Option<&dyn Externals>) -> Value {
         .map(|&k| json!({ "kind": k.id(), "params": param_json(instrument_params(k)) }))
         .collect();
     let plugins = plugins.map(plugins_json).unwrap_or_default();
-    json!({ "effects": effects, "instruments": instruments, "plugins": plugins })
+    Ok(json!({ "effects": effects, "instruments": instruments, "plugins": plugins }))
 }
 
 fn notes_json(project: &Project, clip: Id) -> Result<Value, CommandError> {

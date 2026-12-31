@@ -1019,6 +1019,14 @@ fn a_plugin_is_added_set_automated_and_heard() {
     );
     let catalog = run(&mut s, "project.catalog", json!({}));
     assert_eq!(catalog["plugins"][0]["name"], "Test Gain");
+    // Settings are listed for one plug-in at a time: there can be hundreds.
+    assert!(catalog["plugins"][0]["params"].is_null());
+    let one = run(
+        &mut s,
+        "project.catalog",
+        json!({ "plugin": "clap:test.gain" }),
+    );
+    assert_eq!(one["params"][0]["name"], "Gain");
 
     // A computer without the plug-in opens the project, keeps the device and says it cannot mix.
     let path = folder.file("p.ond");
