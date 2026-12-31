@@ -203,10 +203,21 @@ fn playing_goes_through_the_plug_in_and_survives_its_crash() {
     loud.tracks[0].inserts[0].id = 900;
     loud.next_id = 901;
     let mut engine = Engine::with_externals(&loud, &pool, Some(&mut rack)).unwrap();
+    play(&mut engine, 8_000);
+    // An aborted process can take seconds to go (the system writes its dump), and the track is
+    // silent until then, so wait for the crash to be noticed before listening.
+    let wait = Instant::now();
+    let (mut left, mut right) = ([0.0; 256], [0.0; 256]);
+    while !rack.failures().iter().any(|f| f.contains("crashed")) {
+        assert!(wait.elapsed() < Duration::from_secs(30), "no crash noticed");
+        engine.process(&mut left, &mut right);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.stop();
+    engine.seek(0);
     let out = play(&mut engine, 8_000);
     // The master does not clip, so the unprocessed signal comes through at full size.
     assert!(out[100..8_000].iter().any(|x| x.abs() > 1_500.0));
-    assert!(rack.failures().iter().any(|f| f.contains("crashed")));
 }
 
 #[test]
