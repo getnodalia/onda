@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Context, Key, Modifiers, ViewportCommand};
 use nodalia_theme::creator::{self, Look};
@@ -14,7 +14,7 @@ use nodalia_theme::for_egui::{self, Appearance};
 use nodalia_theme::{Accent, Mode};
 use nodui_kit_egui::Host;
 use onda_engine::{Controller, Engine, Externals, live};
-use onda_io::{Output, Recorder};
+use onda_io::{Output, Recorder, leftover_takes};
 use onda_media::AudioData;
 use onda_plugins::Rack;
 use onda_project::{Content, EXTENSION, Id, Project, TrackKind};
@@ -82,6 +82,11 @@ fn untitled_path() -> PathBuf {
     state_dir().join("untitled.ond")
 }
 
+/// Where takes are written while they are recorded, until a project holds them.
+fn takes_dir() -> PathBuf {
+    state_dir().join("takes")
+}
+
 /// Something that would lose unsaved changes and waits for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
@@ -99,6 +104,8 @@ pub(crate) enum Overlay {
     Shortcuts,
     About,
     Unsaved(Pending),
+    /// Takes that were cut short and reached no project.
+    Takes(Vec<PathBuf>),
     /// An autosave holds work that the project file does not.
     Recover {
         path: PathBuf,
@@ -138,6 +145,8 @@ pub struct App {
     pub(crate) overlay: Overlay,
     take: Option<Take>,
     last_autosave: Instant,
+    /// Takes cut short in an earlier run, until the person is asked about them.
+    leftovers: Vec<PathBuf>,
     /// The playhead while there is no audio device, in samples.
     parked: u64,
     meters: Vec<Level>,
@@ -224,6 +233,7 @@ impl App {
             overlay: Overlay::None,
             take: None,
             last_autosave: Instant::now(),
+            leftovers: Vec::new(),
             parked: 0,
             meters: Vec::new(),
             dock: Dock::Notes,
@@ -264,6 +274,7 @@ impl App {
                 untitled: true,
             };
         }
+        app.leftovers = leftover_takes(&takes_dir());
         app.sync();
         app.open_assistant = options.assistant;
         if options.roll || options.devices || options.score {
@@ -615,14 +626,24 @@ impl App {
             return;
         };
         let rate = project.sample_rate;
-        let recorder = match Recorder::start(rate) {
+        let start = self.position_tick();
+        let folder = takes_dir();
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.fail(e.to_string());
+            return;
+        }
+        // The start tick is in the name, so that a take cut short comes back where it was.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let recorder = match Recorder::start(rate, &folder.join(format!("take-{start}-{now}.wav")))
+        {
             Ok(recorder) => recorder,
             Err(e) => {
                 self.fail(e.0);
                 return;
             }
         };
-        let start = self.position_tick();
         self.take = Some(Take {
             recorder,
             track,
@@ -642,23 +663,57 @@ impl App {
             return;
         };
         let lost = take.recorder.lost();
-        let audio = take.recorder.finish();
-        if audio.frames() == 0 {
-            return;
-        }
+        let (path, cut) = take.recorder.finish();
         let lang = self.lang();
         let number = self.session.project().media.len() + 1;
         let name = format!("{} {number}", lang.tr("Take"));
-        match self
-            .session
-            .add_audio(&name, audio, Some(take.track), take.start)
-        {
-            Ok(_) if lost > 0 => self.fail(format!(
+        // The armed track may have been deleted while it was recording.
+        let track = Some(take.track).filter(|&t| self.session.project().track(t).is_some());
+        if !self.keep_take(&name, &path, track, take.start) {
+            return;
+        }
+        if let Some(why) = cut {
+            self.fail(format!("{} {why}", lang.tr("The recording stopped:")));
+        } else if lost > 0 {
+            self.fail(format!(
                 "{} ({lost})",
                 lang.tr("The take has gaps: the computer could not keep up.")
-            )),
-            Ok(_) => self.info(name),
-            Err(e) => self.fail(e.0),
+            ));
+        } else {
+            self.info(name);
+        }
+    }
+
+    /// Put a take's file into the project. The file is removed only once the autosave holds
+    /// the audio, or when it never had any.
+    fn keep_take(&mut self, name: &str, path: &Path, track: Option<Id>, at: Tick) -> bool {
+        if onda_media::read_file(path).is_ok_and(|(audio, _)| audio.frames() == 0) {
+            let _ = std::fs::remove_file(path);
+            return false;
+        }
+        if let Err(e) = self.session.add_recording(name, path, track, at) {
+            self.fail(e.0);
+            return false;
+        }
+        if self.autosave()
+            && let Err(e) = std::fs::remove_file(path)
+        {
+            self.fail(e.to_string());
+        }
+        true
+    }
+
+    /// Bring takes that were cut short into new tracks, where they were recorded.
+    pub(crate) fn recover_takes(&mut self, paths: &[PathBuf]) {
+        let name = self.lang().tr("Recovered take");
+        for path in paths {
+            let at = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.split('-').nth(1))
+                .and_then(|s| s.parse::<Tick>().ok())
+                .map_or(0, |t| t.min(onda_time::MAX_TICK / 2));
+            self.keep_take(name, path, None, at);
         }
     }
 
@@ -764,6 +819,8 @@ impl App {
 
     /// Do `what`, first asking about unsaved changes.
     pub(crate) fn guarded(&mut self, ctx: &Context, what: Pending) {
+        // A running take is a change too.
+        self.stop_recording();
         if self.has_changes() {
             self.overlay = Overlay::Unsaved(what);
         } else {
@@ -1430,8 +1487,12 @@ impl App {
         if let Some(why) = failures.into_iter().next() {
             self.fail(why);
         }
-        if let Some(take) = &mut self.take {
-            take.recorder.poll();
+        if self
+            .take
+            .as_ref()
+            .is_some_and(|t| t.recorder.error().is_some())
+        {
+            self.stop_recording();
         }
         if let Some(audio) = &self.audio {
             audio.controller.collect();
@@ -1493,14 +1554,18 @@ impl App {
         }
     }
 
-    pub(crate) fn autosave(&mut self) {
+    pub(crate) fn autosave(&mut self) -> bool {
         if let Err(e) = std::fs::create_dir_all(state_dir()) {
             self.fail(e.to_string());
-            return;
+            return false;
         }
         let fallback = untitled_path();
-        if let Err(e) = self.session.autosave(&fallback) {
-            self.fail(e.0);
+        match self.session.autosave(&fallback) {
+            Ok(_) => true,
+            Err(e) => {
+                self.fail(e.0);
+                false
+            }
         }
     }
 
@@ -1585,9 +1650,16 @@ impl App {
         }
         self.assistant_tick(&ctx);
         self.sync();
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.has_changes() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.overlay = Overlay::Unsaved(Pending::Quit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            self.stop_recording();
+            if self.has_changes() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.overlay = Overlay::Unsaved(Pending::Quit);
+            }
+        }
+        // Asked once anything about the last project has been answered.
+        if matches!(self.overlay, Overlay::None) && !self.leftovers.is_empty() {
+            self.overlay = Overlay::Takes(std::mem::take(&mut self.leftovers));
         }
         self.dropped(&ctx);
         self.shortcuts(&ctx);

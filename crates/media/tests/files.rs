@@ -5,7 +5,7 @@
 // Helpers outside `#[test]` functions may unwrap too: a failing test should fail loudly.
 #![allow(clippy::unwrap_used)]
 
-use onda_media::{AudioData, FileFormat, SampleFormat, decode, encode};
+use onda_media::{AudioData, FileFormat, SampleFormat, WavWriter, decode, encode};
 
 fn tone(channels: usize, frames: usize) -> AudioData {
     AudioData {
@@ -92,4 +92,32 @@ fn an_impossible_size_is_refused_before_allocating() {
     bytes[21] |= 0x0F;
     bytes[22..26].fill(0xFF);
     assert!(decode(&bytes).is_err());
+}
+
+#[test]
+fn a_wav_being_written_is_readable_at_every_point() {
+    use std::io::Cursor;
+
+    let mut file = Cursor::new(Vec::new());
+    let mut writer = WavWriter::new(&mut file, 48_000, 2).unwrap();
+    writer.push(&[0.25, -0.25, 0.5, -0.5]).unwrap();
+    writer.push(&[0.75, -0.75]).unwrap();
+    // A trailing half frame is not written.
+    writer.push(&[1.0]).unwrap();
+    assert_eq!(writer.frames(), 3);
+    // Nothing finishes the file, as when the program dies mid-take.
+    let (audio, info) = decode(file.get_ref()).unwrap();
+    assert!(!info.truncated);
+    assert_eq!(audio.sample_rate, 48_000);
+    assert_eq!(
+        audio.channels,
+        [vec![0.25, 0.5, 0.75], vec![-0.25, -0.5, -0.75]]
+    );
+}
+
+#[test]
+fn a_wav_writer_refuses_channel_counts_it_cannot_describe() {
+    let mut file = std::io::Cursor::new(Vec::new());
+    assert!(WavWriter::new(&mut file, 48_000, 0).is_err());
+    assert!(WavWriter::new(&mut file, 0, 2).is_err());
 }

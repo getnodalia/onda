@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The dialogs: preferences, shortcuts, About and unsaved changes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{Context, RichText, ScrollArea, Ui, vec2};
 use nodalia_theme::about::{self, Info, Link};
@@ -47,6 +47,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
         Overlay::Shortcuts => shortcuts(ctx, app.lang(), &look),
         Overlay::About => about_window(ctx, app.lang(), &look),
         Overlay::Unsaved(pending) => unsaved(ctx, app, &look, pending.clone()),
+        Overlay::Takes(paths) => takes(ctx, app, &look, paths),
         Overlay::Recover { path, untitled } => recover(ctx, app, &look, path, *untitled),
     };
     if matches!(app.overlay, Overlay::None) && !close {
@@ -233,6 +234,54 @@ fn unsaved(ctx: &Context, app: &mut App, look: &Look, pending: Pending) -> bool 
         }
         None => escaped,
     }
+}
+
+/// Stays until answered, so that a recording cut short is not forgotten by accident.
+fn takes(ctx: &Context, app: &mut App, look: &Look, paths: &[PathBuf]) -> bool {
+    let lang = app.lang();
+    let mut answer = None;
+    modal(ctx, look, "onda_takes", 440.0, |ui| {
+        ui.label(
+            RichText::new(lang.tr("Recover an interrupted recording?"))
+                .strong()
+                .size(15.0),
+        );
+        ui.add_space(6.0);
+        ui.label(lang.tr("Onda closed while recording. What had been recorded is safe."));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if creator::primary_button(ui, look, lang.tr("Recover"), true).clicked() {
+                answer = Some(Answer::Recover);
+            }
+            if creator::secondary_button(ui, look, lang.tr("Not now"), true).clicked() {
+                answer = Some(Answer::Later);
+            }
+            if creator::secondary_button(ui, look, lang.tr("Delete the recording"), true).clicked()
+            {
+                answer = Some(Answer::Delete);
+            }
+        });
+    });
+    match answer {
+        Some(Answer::Recover) => app.recover_takes(paths),
+        Some(Answer::Delete) => {
+            for path in paths {
+                if let Err(e) = std::fs::remove_file(path) {
+                    app.fail(e.to_string());
+                }
+            }
+        }
+        Some(Answer::Later) => {}
+        None => return false,
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Recover,
+    Later,
+    Delete,
 }
 
 /// Stays until answered: closing it by accident would let the next autosave replace the work.

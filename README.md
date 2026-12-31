@@ -27,7 +27,8 @@ engine. In early development; there is no release yet.
 - **Surround:** mix in 5.1, 7.1 and immersive formats up to 9.1.6: place each track in the room,
   send to the LFE, meter every speaker, export surround WAV or a stereo fold-down.
 - **Safety:** 200 steps of undo, autosave every minute with recovery, and files replaced only once
-  complete.
+  complete. A take is written to disk while it is recorded: if Onda closes in the middle of one,
+  the next start offers it back.
 - **Scripts:** File > Run script runs a list of commands from a JSON file as one change, and
   `onda-cli script song.ond steps.json` does the same with no window. If a step fails, nothing
   changes.

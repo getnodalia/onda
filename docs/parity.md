@@ -1,7 +1,7 @@
 # Parity matrix
 
 ```text
-Matrix revision: 7 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
+Matrix revision: 12 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
 Method version: 1 (see Method) · Targets: Ableton Live, Logic Pro, Pro Tools, FL Studio, REAPER
 (reference behaviour from general product knowledge; their documentation not yet read)
 Platforms verified: Linux build and headless tests; no sound card, no macOS or Windows
@@ -42,7 +42,7 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | X2 | Offline export and stems | functional | UI, `file.export`, `file.stems`, `onda-cli render` | 1 (`saving_and_opening_renders_the_same_samples`) | |
 | X3 | Metronome | experimental | UI | 1 | no count-in; never heard on hardware |
 | A1 | Real-time playback | experimental | UI | 1 (`the_live_callback_never_allocates_even_while_swapping_projects`) | never heard on hardware |
-| A2 | Audio recording | experimental | UI | 0 | held in memory, no latency compensation |
+| A2 | Audio recording | experimental | UI | 3 (`a_take_reaches_the_disk_while_it_is_recorded`, `a_wav_being_written_is_readable_at_every_point`, `a_recorded_take_lands_where_it_was_recorded_at_the_project_rate`); killed mid-take and recovered by hand under Xvfb with ALSA's null device | never heard on hardware; no latency compensation; a take stops at 46 minutes of stereo at 48 kHz |
 | A3 | MIDI input and controllers | planned | | 0 | |
 | T1 | Time-stretch and pitch shift | experimental | UI, `clip.stretch`, `clip.pitch` | 1 (`stretching_keeps_pitch_and_level`) | makes a new copy of the audio; no warp markers; quality not compared |
 | G1 | Third-party plug-ins on tracks (CLAP, LV2, VST3, AU) | experimental | UI, `onda-cli` (`device.add`, `device.set`, `track.add`, `instrument.set`, `automation.*`, `render`) | 3 (`a_render_runs_through_the_plug_in_in_step_with_the_mix`, `automation_moves_a_plug_in_control`, `a_plug_in_that_crashes_fails_the_render`, `playing_goes_through_the_plug_in_and_survives_its_crash`, `an_instrument_plug_in_plays_its_notes_on_their_samples`, `an_instrument_plug_in_plays_live_and_stops_with_the_transport`, `a_plugin_instrument_plays_a_track_and_is_set_and_saved`; LSP effects and the DISTRHO Kars and Nekobi synths tried by hand in the app under Xvfb and in `onda-cli`) | CLAP only, stereo; no plug-in state or windows; playback tried only without a sound card; Linux only tried |
@@ -69,3 +69,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-31 | 9 | CLAP effects in the app: found at start, added, set, automated and played (G1, G2). |
 | 2026-12-31 | 10 | CLAP instruments on instrument tracks, played sample by sample (G1). |
 | 2026-12-31 | 11 | Plug-in scans are remembered, and new files are read several at a time (G2). |
+| 2026-12-31 | 12 | Takes are written to disk while recording, and one cut short is offered back at the next start (A2). |

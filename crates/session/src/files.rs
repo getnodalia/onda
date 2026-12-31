@@ -232,6 +232,19 @@ pub(crate) fn import(
 }
 
 impl Session {
+    /// Add a take from its file as a clip called `name`, converting it to the project's rate if it
+    /// was recorded at another.
+    pub fn add_recording(
+        &mut self,
+        name: &str,
+        path: &Path,
+        track: Option<Id>,
+        at: Tick,
+    ) -> Result<Value, CommandError> {
+        let audio = load_audio(path, self.project.sample_rate)?;
+        self.add_audio(name, audio, track, at)
+    }
+
     /// Add recorded or generated audio (at the project's rate) as a clip.
     pub fn add_audio(
         &mut self,

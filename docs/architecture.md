@@ -17,6 +17,9 @@ crates/engine ───────┘
 
 - **Time** is integer ticks (15 360 000 per quarter) and integer samples; the tempo map converts
   between them without drift.
+- **Recording** goes from the capture callback through a lock-free ring to a thread that writes a
+  WAV file and keeps its header current. The file is locked while the take runs and removed once
+  the autosave holds its audio; one found unlocked at start was cut short and is offered back.
 - **The project** is a plain model checked by `Project::validate` after loading and after every edit.
   The file is described in [project-format.md](project-format.md).
 - **The engine** compiles a project into strips in dependency order (buses after what feeds them).
