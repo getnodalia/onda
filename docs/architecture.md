@@ -28,6 +28,9 @@ crates/engine ───────┘
 - **Notation** turns notes on the timeline into bars, staves and note values (quantised, with
   ties, beams, key and spelling) and writes MusicXML. The app lays the same model out on a page and
   draws it with Nodui; no music font is used.
+- **Third-party plug-ins** load only in `onda-plugin-host`, a separate process, through `crates/clap`.
+  `crates/plugins` starts it for each file, waits with a time limit and reads its report, so a crash or
+  a hang costs one entry in the list.
 - **Scripts and agents:** a script is a list of session commands run as one change. `assistant` gives
   the same commands, and a few read-only questions, to the in-app assistant and to MCP clients. File
   and history commands are refused to both.

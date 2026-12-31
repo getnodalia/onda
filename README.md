@@ -35,13 +35,16 @@ engine. In early development; there is no release yet.
   edits it through the same commands, one undo step per request. Agents that speak MCP can do the
   same: `onda --mcp` on the open window, once allowed in Preferences, or `onda-cli mcp song.ond`
   with no window. Neither can open, save over or delete files of their choosing.
+- **CLAP plug-ins (first step):** `onda-cli plugins` finds installed CLAP plug-ins and lists their
+  ports and parameters. Each file is loaded in a separate process, so one that crashes only shows
+  as a failure. They cannot be used on a track yet.
 - **Headless:** `onda-cli` runs every edit command, renders, converts and measures.
 
 The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No third-party plug-ins (VST3, CLAP, AU, LV2), no video, no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
+No third-party plug-ins on tracks yet (CLAP is only scanned; VST3, AU and LV2 not at all), no video, no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
 master's automation can only be written from the command line. A score cannot be edited on the page,
 printed or given dynamics, lyrics or voices. A script is a list of commands, with no loops or
 conditions, and the assistant has not been tried against a real provider. Surround has not been heard on surround hardware.

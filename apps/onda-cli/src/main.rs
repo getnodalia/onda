@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Onda without a window.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use nodalia_assistant::mcp::{Server, serve};
@@ -20,6 +20,7 @@ onda-cli: Onda without a window
                                                run commands and save the project
   onda-cli script <project.ond> <script.json>  run a script as one change and save
   onda-cli mcp <project.ond>                   let an agent work on the project (MCP, stdio)
+  onda-cli plugins [folder...]                 list CLAP plug-ins (the system's, or those folders')
   onda-cli render <project.ond> <mix.wav|aiff|flac> [16|24|32|32f]
   onda-cli info <project.ond | audio file>
   onda-cli loudness <project.ond | audio file>
@@ -196,6 +197,18 @@ fn run_script(path: &str, script: &str) -> Result<String, String> {
     text(&json!({ "done": results.len(), "results": results }))
 }
 
+fn plugins(folders: &[String]) -> Result<String, String> {
+    let host = onda_plugins::host_path()
+        .ok_or("onda-plugin-host is not installed beside onda-cli (or set ONDA_PLUGIN_HOST)")?;
+    let dirs = if folders.is_empty() {
+        onda_plugins::search_paths()
+    } else {
+        folders.iter().map(PathBuf::from).collect()
+    };
+    let found = onda_plugins::scan(&host, &dirs);
+    serde_json::to_string_pretty(&found).map_err(|e| e.to_string())
+}
+
 /// Serves MCP on standard input and output until the agent closes it.
 fn serve_mcp(path: &str) -> Result<String, String> {
     let (mut host, warnings) = FileDesk::open(Path::new(path))?;
@@ -241,6 +254,7 @@ fn run(args: &[String]) -> Result<String, String> {
         ("run", [path, rest @ ..]) if !rest.is_empty() => run_commands(path, rest),
         ("script", [path, script]) => run_script(path, script),
         ("mcp", [path]) => serve_mcp(path),
+        ("plugins", folders) => plugins(folders),
         ("render", [path, output, extra @ ..]) => {
             let mut session = open(path)?;
             let params = json!({ "path": output, "bits": extra.first() });

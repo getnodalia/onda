@@ -20,6 +20,8 @@ onda-engine = { path = "crates/engine" }
 onda-session = { path = "crates/session" }
 onda-io = { path = "crates/io" }
 onda-assistant = { path = "crates/assistant" }
+onda-clap = { path = "crates/clap" }
+onda-plugins = { path = "crates/plugins" }
 onda-ui = { path = "crates/ui" }
 
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +34,8 @@ eframe = "0.37"
 egui = "0.37"
 nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2", features = ["egui", "creator"] }
 cpal = "0.18"
+# Opening plug-in libraries, in the plug-in host process only.
+libloading = "0.8"
 # The suite's assistant: the chat panel, the user's own provider keys and the MCP server.
 nodalia-assistant = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2" }
 

@@ -28,6 +28,9 @@ features are never described as existing.
 | `crates/engine` | The mixing graph: tracks, buses, sends, instruments, latency compensation, offline and live rendering |
 | `crates/session` | Commands, undo, save, autosave and import. The app and the CLI edit only through it |
 | `crates/assistant` | What the in-app assistant and MCP can do: the session's commands, without files or history |
+| `crates/clap` | The CLAP ABI and a safe host wrapper. The only crate with `unsafe`; only the plug-in host loads it |
+| `crates/plugins` | Finds plug-in files and asks the host process about them |
+| `apps/onda-plugin-host` | The separate process that loads third-party plug-ins |
 | `crates/io` | The sound card, through `cpal`. The only crate that knows a device exists |
 | `crates/ui` | The egui interface with Nodui's core for the timeline, mixer and piano roll |
 | `apps/onda`, `apps/onda-cli` | The desktop app and the headless command line |
@@ -61,7 +64,8 @@ temporary folders for a clean profile.
 - **Never lose work.** Files are written complete and then renamed; an autosave is removed only once
   its work is saved or the person gives it up.
 - **Never crash.** No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!` or `unreachable!` outside
-  tests (workspace lints) and no `unsafe`. Project, audio and MIDI files and command parameters are
+  tests (workspace lints) and no `unsafe` outside `crates/clap`, whose blocks each say why they
+  are sound. Third-party plug-in code never runs in the app's own process. Project, audio and MIDI files and command parameters are
   hostile: check sizes before allocating, use `get()` and checked arithmetic, return an error.
 - **Everything is a command** (`crates/session/src/commands.rs`): the app and `onda-cli` share it, and
   a command that fails changes nothing.
