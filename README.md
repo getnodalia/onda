@@ -1,7 +1,8 @@
 # Onda
 
 Nodalia's audio workstation: record, edit, sequence and mix, written in Rust with its own audio
-engine. In early development; there is no release yet.
+engine. In early development: the first release is
+[0.1.0](https://github.com/getnodalia/onda/releases).
 
 ## What works today
 
@@ -70,7 +71,7 @@ On Debian or Ubuntu: `apt install libasound2-dev pkg-config libxkbcommon-dev lib
 to build, and `libxkbcommon-x11-0 libegl1` to run.
 
 The installers (AppImage, `.deb`, `.rpm` and tarball for Linux, DMG for macOS, MSI and portable zip
-for Windows) are made by the scripts in `packaging/` and the release workflows. None has been
-published yet.
+for Windows) are on the [releases page](https://github.com/getnodalia/onda/releases). They are
+made by the scripts in `packaging/` and the release workflows.
 
 Licence: MIT OR Apache-2.0.

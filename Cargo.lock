@@ -2785,7 +2785,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "onda"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "onda-assistant"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "nodalia-assistant",
  "onda-project",
@@ -2805,14 +2805,14 @@ dependencies = [
 
 [[package]]
 name = "onda-clap"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "onda-cli"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "nodalia-assistant",
  "onda-assistant",
@@ -2828,11 +2828,11 @@ dependencies = [
 
 [[package]]
 name = "onda-dsp"
-version = "0.1.0-dev"
+version = "0.1.0"
 
 [[package]]
 name = "onda-engine"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-dsp",
  "onda-media",
@@ -2842,7 +2842,7 @@ dependencies = [
 
 [[package]]
 name = "onda-io"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "cpal",
  "onda-engine",
@@ -2851,18 +2851,18 @@ dependencies = [
 
 [[package]]
 name = "onda-media"
-version = "0.1.0-dev"
+version = "0.1.0"
 
 [[package]]
 name = "onda-notation"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-time",
 ]
 
 [[package]]
 name = "onda-plugin-host"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-clap",
  "onda-engine",
@@ -2875,7 +2875,7 @@ dependencies = [
 
 [[package]]
 name = "onda-plugins"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-dsp",
  "onda-engine",
@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "onda-project"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-time",
  "serde",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "onda-session"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "onda-dsp",
  "onda-engine",
@@ -2909,14 +2909,14 @@ dependencies = [
 
 [[package]]
 name = "onda-time"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "onda-ui"
-version = "0.1.0-dev"
+version = "0.1.0"
 dependencies = [
  "egui",
  "nodalia-app-icon",
@@ -5192,7 +5192,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0-dev"
+version = "0.1.0"
 
 [[package]]
 name = "yeslogic-fontconfig-sys"

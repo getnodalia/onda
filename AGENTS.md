@@ -92,7 +92,7 @@ has no Contributors or Models tabs. Onda's accent is `Accent::Onda` and its icon
 
 ## Release
 
-There are no releases yet and none is cut until the owner asks. When that happens, releases follow
+A release is cut only when the owner asks; 0.1.0 is the first. Releases follow
 Foundation's [release standard](https://github.com/getnodalia/foundation/blob/main/standards/release.md):
 a version bump with `docs/release-notes/vX.Y.Z.md`, tagged and published by CI. Nobody pushes a tag
 by hand. The packages are built by `packaging/<system>/` and `release-{linux,macos,windows}.yml`;
