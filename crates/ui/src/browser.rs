@@ -7,6 +7,7 @@ use nodalia_theme::Palette;
 use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::color;
 use onda_dsp::EffectKind;
+use onda_engine::Externals;
 use onda_project::InstrumentKind;
 use serde_json::json;
 
@@ -14,6 +15,7 @@ use crate::app::App;
 use crate::i18n::Lang;
 use crate::icons::{self, Ink};
 use crate::mixer::kind_name;
+use crate::plugins;
 use crate::shared::{Action, beats};
 use crate::widgets::{icon_button, is_dark, section};
 
@@ -112,6 +114,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         creator::search_field(ui, &look, &mut app.search, lang.tr("Search"), width);
     });
     let needle = app.search.to_lowercase();
+    let known = s.model.borrow().plugins.clone();
     let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -164,6 +167,16 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                         "device.add",
                         json!({ "track": track_id, "kind": kind.id() }),
                     );
+                    s.push(Action::OpenDevices(track_id));
+                }
+            }
+        }
+        let found = plugins::effects(known.as_deref().map(|p| p as &dyn Externals), &needle);
+        if !found.is_empty() {
+            section(ui, &palette, lang.tr("Plug-ins"));
+            for (kind, name) in &found {
+                if row(ui, &palette, "utility", name).clicked() {
+                    s.run("device.add", json!({ "track": track_id, "kind": kind }));
                     s.push(Action::OpenDevices(track_id));
                 }
             }

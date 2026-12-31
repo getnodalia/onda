@@ -8,7 +8,8 @@ use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::color;
 use onda_dsp::{EffectKind, ParamInfo, ParamScale};
 use onda_engine::instrument_params;
-use onda_project::{Device, Id, InstrumentKind, Track};
+use onda_engine::{ExternalParam, Externals};
+use onda_project::{Device, Id, InstrumentKind, Track, is_external};
 use serde_json::{Value, json};
 
 use crate::app::{App, Dock};
@@ -19,6 +20,7 @@ use crate::icons::{self, Ink};
 use crate::inspector::param_name;
 use crate::knob::{self, Range};
 use crate::mixer::kind_name;
+use crate::plugins::{device_name, effects};
 use crate::shared::{Action, Shared};
 use crate::widgets::{icon_button, is_dark};
 
@@ -408,13 +410,15 @@ fn effect_card(
     count: usize,
 ) {
     let kind = EffectKind::from_id(&device.kind);
+    let known = s.model.borrow().plugins.clone();
+    let plugins = known.as_deref().map(|p| p as &dyn Externals);
     card(ui, palette, |ui| {
         ui.horizontal(|ui| {
             icon_label(
                 ui,
                 palette,
                 kind.map_or("utility", icons::effect),
-                kind_name(lang, &device.kind),
+                &device_name(lang, plugins, &device.kind),
             );
             ui.add_space(8.0);
             let mut enabled = device.enabled;
@@ -460,6 +464,12 @@ fn effect_card(
                 s.run("device.remove", json!({ "device": device.id }));
             }
         });
+        if is_external(&device.kind) {
+            ui.add_enabled_ui(device.enabled, |ui| {
+                plugin_controls(ui, palette, lang, s, plugins, device);
+            });
+            return;
+        }
         let Some(kind) = kind else {
             return;
         };
@@ -483,21 +493,154 @@ fn effect_card(
     });
 }
 
+/// The settings of a plug-in as a list to search and slide: there can be hundreds.
+fn plugin_controls(
+    ui: &mut Ui,
+    palette: &Palette,
+    lang: Lang,
+    s: &Shared,
+    plugins: Option<&dyn Externals>,
+    device: &Device,
+) {
+    ui.set_width(330.0);
+    let Some(found) = plugins.and_then(|p| p.describe(&device.kind)) else {
+        ui.label(
+            RichText::new(lang.tr("This plug-in is not installed here."))
+                .color(color(palette.text_secondary)),
+        );
+        return;
+    };
+    let needle = filter_box(
+        ui,
+        palette,
+        ("onda_plugin_settings", device.id),
+        lang.tr("Find a setting"),
+    );
+    let shown: Vec<&ExternalParam> = found
+        .params
+        .iter()
+        .filter(|p| p.name.to_lowercase().contains(&needle))
+        .collect();
+    ScrollArea::vertical()
+        .id_salt(("onda_plugin_params", device.id))
+        .auto_shrink([false, false])
+        .show_rows(
+            ui,
+            ui.spacing().interact_size.y,
+            shown.len(),
+            |ui, range| {
+                ui.spacing_mut().slider_width = 100.0;
+                for param in shown.get(range).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(130.0, ui.spacing().interact_size.y),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(130.0);
+                                ui.add(
+                                    egui::Label::new(RichText::new(&param.name).size(11.0))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&param.name);
+                            },
+                        );
+                        let current = device
+                            .params
+                            .get(&param.id)
+                            .copied()
+                            .unwrap_or(param.default);
+                        let mut value = current;
+                        let response = if param.stepped && param.max - param.min == 1.0 {
+                            // Two whole values: a switch.
+                            let on = value >= param.max;
+                            let button = egui::Button::new(
+                                RichText::new(lang.tr(if on { "On" } else { "Off" })).size(11.0),
+                            )
+                            .fill(color(if on {
+                                palette.selection_bg
+                            } else {
+                                palette.control_bg
+                            }))
+                            .min_size(vec2(52.0, 22.0));
+                            let mut response = ui.add(button);
+                            if response.clicked() {
+                                value = if on { param.min } else { param.max };
+                                response.mark_changed();
+                            }
+                            response
+                        } else {
+                            let mut slider = egui::Slider::new(&mut value, param.min..=param.max);
+                            if param.stepped {
+                                slider = slider.step_by(1.0);
+                            }
+                            ui.add(slider)
+                        };
+                        if response.drag_started() {
+                            s.push(Action::BeginGesture);
+                        }
+                        if response.changed() && value != current {
+                            s.run(
+                                "device.set",
+                                json!({ "device": device.id, "param": param.id, "value": value }),
+                            );
+                        }
+                        if response.drag_stopped() {
+                            s.push(Action::EndGesture);
+                        }
+                    });
+                }
+            },
+        );
+}
+
+/// A search field that keeps its text while the card is shown. Returns it in lower case.
+fn filter_box(ui: &mut Ui, palette: &Palette, salt: impl egui::AsIdSalt, hint: &str) -> String {
+    let id = ui.make_persistent_id(salt);
+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+    let width = ui.available_width();
+    ui.scope(|ui| {
+        // Keep the text in the middle of the field.
+        ui.spacing_mut().interact_size.y = 20.0;
+        creator::search_field(ui, &Look::new(*palette), &mut text, hint, width);
+    });
+    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    text.trim().to_lowercase()
+}
+
 fn add_card(ui: &mut Ui, palette: &Palette, lang: Lang, s: &Shared, track: Id) {
+    let known = s.model.borrow().plugins.clone();
+    let plugins = known.as_deref().map(|p| p as &dyn Externals);
+    let any = !effects(plugins, "").is_empty();
     card(ui, palette, |ui| {
-        ui.set_width(150.0);
+        ui.set_width(if any { 200.0 } else { 150.0 });
         ui.label(RichText::new(lang.tr("Add effect")).color(color(palette.text_secondary)));
+        let needle = if any {
+            filter_box(ui, palette, "onda_add_effect", lang.tr("Find an effect"))
+        } else {
+            String::new()
+        };
         ScrollArea::vertical().show(ui, |ui| {
+            let add = |ui: &mut Ui, kind: &str, name: &str| {
+                let button = egui::Button::new(name)
+                    .frame(false)
+                    .truncate()
+                    .min_size(vec2(130.0, 20.0));
+                if ui.add(button).clicked() {
+                    s.run("device.add", json!({ "track": track, "kind": kind }));
+                }
+            };
             for kind in EffectKind::ALL {
-                if ui
-                    .add(
-                        egui::Button::new(kind_name(lang, kind.id()))
-                            .frame(false)
-                            .min_size(vec2(130.0, 20.0)),
-                    )
-                    .clicked()
-                {
-                    s.run("device.add", json!({ "track": track, "kind": kind.id() }));
+                let name = kind_name(lang, kind.id());
+                if name.to_lowercase().contains(&needle) {
+                    add(ui, kind.id(), name);
+                }
+            }
+            let found = effects(plugins, &needle);
+            if !found.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(lang.tr("Plug-ins")).color(color(palette.text_secondary)));
+                for (kind, name) in &found {
+                    add(ui, kind, name);
                 }
             }
         });

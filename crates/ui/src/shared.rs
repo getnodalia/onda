@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use nodui_kit_core::reactive::Signal;
+use onda_engine::Externals;
 use onda_media::AudioData;
+use onda_plugins::Rack;
 use onda_project::{Id, MAX_OUTPUTS, Project, Target};
 use onda_time::{PPQ, Tick};
 use serde_json::Value;
@@ -78,6 +80,8 @@ pub(crate) enum Action {
 
 #[derive(Debug)]
 pub(crate) struct Model {
+    /// The plug-ins found on this computer, to name devices and offer effects.
+    pub plugins: Option<Rc<Rack>>,
     pub project: Project,
     /// The revision `project` was copied at.
     pub revision: u64,
@@ -106,6 +110,13 @@ pub(crate) struct Model {
     pub mixer_x: f32,
     /// How far the score is scrolled down.
     pub score_y: f32,
+}
+
+impl Model {
+    /// The plug-ins, if any have been found.
+    pub fn externals(&self) -> Option<&dyn Externals> {
+        self.plugins.as_deref().map(|p| p as &dyn Externals)
+    }
 }
 
 /// The level of a track: what the meters show now, and the highest peak of the last moments.

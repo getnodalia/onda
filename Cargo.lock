@@ -2917,6 +2917,7 @@ dependencies = [
  "onda-io",
  "onda-media",
  "onda-notation",
+ "onda-plugins",
  "onda-project",
  "onda-session",
  "onda-time",

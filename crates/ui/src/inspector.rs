@@ -5,6 +5,7 @@ use egui::{Align, Layout, RichText, ScrollArea, Sense, Ui, vec2};
 use nodalia_theme::Palette;
 use nodalia_theme::for_egui::color;
 use nodalia_theme::slider::Slider;
+use onda_engine::Externals;
 use onda_project::{Content, Id, Output, SILENT_DB, TrackKind};
 use serde_json::{Value, json};
 
@@ -12,7 +13,7 @@ use crate::app::App;
 use crate::automation;
 use crate::i18n::Lang;
 use crate::icons::{self, Ink};
-use crate::mixer::kind_name;
+use crate::plugins::device_name;
 use crate::shared::{Action, Shared, beats};
 use crate::surround;
 use crate::widgets::{is_dark, section};
@@ -389,6 +390,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         if track.inserts.is_empty() {
             caption(ui, &palette, lang.tr("No effects yet."));
         }
+        let known = s.model.borrow().plugins.clone();
         for device in &track.inserts {
             ui.horizontal(|ui| {
                 let mut enabled = device.enabled;
@@ -398,7 +400,11 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
                         json!({ "device": device.id, "enabled": enabled }),
                     );
                 }
-                let name = RichText::new(kind_name(lang, &device.kind));
+                let name = RichText::new(device_name(
+                    lang,
+                    known.as_deref().map(|p| p as &dyn Externals),
+                    &device.kind,
+                ));
                 if ui.add(egui::Button::new(name).frame(false)).clicked() {
                     s.push(Action::OpenDevices(track.id));
                 }
