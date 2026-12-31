@@ -22,7 +22,7 @@ Where each of those stands:
 
 Next, in this order:
 
-1. **Plug-ins:** saved CLAP state and a scan cache; then VST3 (after a licence review) and AU (needs macOS).
+1. **Plug-ins:** plug-in windows and presets, with their saved state; then VST3 (after a licence review) and AU (needs macOS).
 2. **Trust on real hardware:** playback and recording on Linux, macOS and Windows; record to disk;
    compensate the recording latency; choose devices and buffer size.
 3. **Editing and time:** crossfades, takes, comping, warp markers, groups, MIDI keyboard input.

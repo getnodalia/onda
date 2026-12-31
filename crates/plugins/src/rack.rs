@@ -727,6 +727,7 @@ impl Externals for Rack {
 pub struct Scanned {
     host: PathBuf,
     dirs: Vec<PathBuf>,
+    cache: Option<PathBuf>,
     rack: OnceLock<Rack>,
 }
 
@@ -735,13 +736,26 @@ impl Scanned {
         Self {
             host,
             dirs,
+            cache: None,
             rack: OnceLock::new(),
         }
     }
 
+    /// Remember what each plug-in file says, in the file at `path`.
+    #[must_use]
+    pub fn with_cache(mut self, path: Option<PathBuf>) -> Self {
+        self.cache = path;
+        self
+    }
+
     fn rack(&self) -> &Rack {
-        self.rack
-            .get_or_init(|| Rack::offline(self.host.clone(), &crate::scan(&self.host, &self.dirs)))
+        self.rack.get_or_init(|| {
+            let scan = match &self.cache {
+                Some(path) => crate::scan_cached(&self.host, &self.dirs, path, false),
+                None => crate::scan(&self.host, &self.dirs),
+            };
+            Rack::offline(self.host.clone(), &scan)
+        })
     }
 }
 

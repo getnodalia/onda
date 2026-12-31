@@ -30,7 +30,9 @@ crates/engine ───────┘
   draws it with Nodui; no music font is used.
 - **Third-party plug-ins** load only in `onda-plugin-host`, a separate process, through `crates/clap`.
   `crates/plugins` starts it for each file, waits with a time limit and reads its report, so a crash or
-  a hang costs one entry in the list.
+  a hang costs one entry in the list. Several files are asked at once, and each answer is kept in the
+  user's cache folder with the file's size and date, so later starts ask only what changed; a new
+  build of the host, or "Scan again", asks everything.
 - **Plug-ins on tracks:** the engine knows them only through its `Externals` trait, which
   `crates/plugins` implements with one host process for each device and pair of channels, spoken to
   over a local socket with a one-time token. Offline, the renderer waits for each block. Live, the

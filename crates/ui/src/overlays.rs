@@ -107,6 +107,10 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
                     );
                 }
                 ui.add_space(16.0);
+                ui.label(RichText::new(lang.tr("Plug-ins")).strong());
+                ui.add_space(4.0);
+                app.plugin_preferences(ui, look);
+                ui.add_space(16.0);
                 ui.label(RichText::new(lang.tr("AI assistant")).strong());
                 ui.add_space(4.0);
                 app.assistant_preferences(ui);

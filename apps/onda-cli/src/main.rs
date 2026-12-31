@@ -20,7 +20,7 @@ onda-cli: Onda without a window
                                                run commands and save the project
   onda-cli script <project.ond> <script.json>  run a script as one change and save
   onda-cli mcp <project.ond>                   let an agent work on the project (MCP, stdio)
-  onda-cli plugins [folder...]                 list CLAP plug-ins (the system's, or those folders')
+  onda-cli plugins [--rescan] [folder...]      list CLAP plug-ins (the system's, or those folders')
   onda-cli render <project.ond> <mix.wav|aiff|flac> [16|24|32|32f]
   onda-cli info <project.ond | audio file>
   onda-cli loudness <project.ond | audio file>
@@ -65,7 +65,8 @@ fn execute(session: &mut Session, id: &str, params: Value) -> Result<Value, Stri
 /// Let the session use the plug-ins of this computer, looked for only when one is asked about.
 fn with_plugins(session: &mut Session) {
     if let Some(host) = onda_plugins::host_path() {
-        let rack = onda_plugins::Scanned::new(host, onda_plugins::search_paths());
+        let rack = onda_plugins::Scanned::new(host, onda_plugins::search_paths())
+            .with_cache(onda_plugins::cache_path());
         session.set_plugins(Box::new(rack));
     }
 }
@@ -209,12 +210,21 @@ fn run_script(path: &str, script: &str) -> Result<String, String> {
 fn plugins(folders: &[String]) -> Result<String, String> {
     let host = onda_plugins::host_path()
         .ok_or("onda-plugin-host is not installed beside onda-cli (or set ONDA_PLUGIN_HOST)")?;
+    let afresh = folders.iter().any(|f| f == "--rescan");
+    let folders: Vec<PathBuf> = folders
+        .iter()
+        .filter(|f| *f != "--rescan")
+        .map(PathBuf::from)
+        .collect();
     let dirs = if folders.is_empty() {
         onda_plugins::search_paths()
     } else {
-        folders.iter().map(PathBuf::from).collect()
+        folders
     };
-    let found = onda_plugins::scan(&host, &dirs);
+    let found = match onda_plugins::cache_path() {
+        Some(cache) => onda_plugins::scan_cached(&host, &dirs, &cache, afresh),
+        None => onda_plugins::scan(&host, &dirs),
+    };
     serde_json::to_string_pretty(&found).map_err(|e| e.to_string())
 }
 

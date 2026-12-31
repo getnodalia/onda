@@ -38,7 +38,9 @@ engine. In early development; there is no release yet.
 - **CLAP effects and instruments:** Onda finds the installed CLAP plug-ins when it opens. Add an
   effect from the browser or the device rack, or play an instrument track with a plug-in
   instrument; search and move their settings, automate them; playback and exports go through them.
-  `onda-cli` does the same with no window (`onda-cli plugins` lists them). Each one runs in a
+  `onda-cli` does the same with no window (`onda-cli plugins` lists them). What each file holds is
+  remembered, so only new or changed files are read at start; Preferences has "Scan again", and
+  `onda-cli plugins --rescan` does the same. Each one runs in a
   process of its own: one that crashes is bypassed while playing and fails an export, and never
   takes Onda with it. Saved plug-in state and the plug-ins' own windows are not there, and they have
   not been heard on real hardware.

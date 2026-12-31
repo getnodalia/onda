@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use onda_clap::{Activation, Event, Instance, Library};
-use onda_plugins::{describe, scan};
+use onda_plugins::{describe, scan, scan_cached};
 
 const GAIN: &str = "dev.getnodalia.test.gain";
 const TONE: &str = "dev.getnodalia.test.tone";
@@ -132,6 +132,35 @@ fn a_scan_reads_what_it_can_and_reports_what_it_cannot() {
         .collect();
     assert_eq!(failed, ["crash.clap", "text.clap"]);
     assert!(found.failures[0].reason.contains("crashed"), "{found:?}");
+}
+
+#[test]
+fn an_unchanged_file_is_not_asked_again() {
+    let folder = Folder::new("cached");
+    let good = folder.0.join("good.clap");
+    std::fs::copy(example("testplugin"), &good).unwrap();
+    std::fs::copy(example("crashplugin"), folder.0.join("crash.clap")).unwrap();
+    let cache = folder.0.join("kept.json");
+    let search = |afresh| scan_cached(host(), std::slice::from_ref(&folder.0), &cache, afresh);
+    let first = search(false);
+    assert_eq!(first, scan(host(), std::slice::from_ref(&folder.0)));
+
+    // Only the cache knows this name, so seeing it means no file was asked.
+    let kept = std::fs::read_to_string(&cache).unwrap();
+    std::fs::write(&cache, kept.replace("Test Gain", "Kept Gain")).unwrap();
+    let second = search(false);
+    assert_eq!(second.plugins[0].name, "Kept Gain");
+    assert_eq!(second.failures, first.failures);
+
+    assert_eq!(search(true), first, "asking afresh believes nothing");
+
+    let kept = std::fs::read_to_string(&cache).unwrap();
+    std::fs::write(&cache, kept.replace("Test Gain", "Kept Gain")).unwrap();
+    let file = std::fs::File::options().write(true).open(&good).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    drop(file);
+    assert_eq!(search(false), first, "a replaced file is asked again");
 }
 
 #[test]

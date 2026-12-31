@@ -6,17 +6,20 @@
 
 #![forbid(unsafe_code)]
 
+mod cache;
 mod client;
 pub mod protocol;
 mod queue;
 mod rack;
 
+pub use cache::cache_path;
 pub use client::{Client, hex};
 pub use rack::{LEAD, Rack, Scanned};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,8 @@ const MAX_OUTPUT: u64 = 32 << 20;
 const MAX_DEPTH: usize = 4;
 /// The most plug-in files in one scan.
 const MAX_FILES: usize = 4096;
+/// The most host processes asking at once.
+const MAX_HOSTS: usize = 8;
 
 /// A parameter of a plug-in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,8 +167,28 @@ pub fn host_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Why a file could not be described.
+struct Problem {
+    reason: String,
+    /// Whether asking the same file again would end the same way.
+    lasting: bool,
+}
+
+impl From<String> for Problem {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            lasting: false,
+        }
+    }
+}
+
 /// Ask the host process what one file holds.
 pub fn describe(host: &Path, file: &Path, timeout: Duration) -> Result<FileReport, String> {
+    ask(host, file, timeout).map_err(|p| p.reason)
+}
+
+fn ask(host: &Path, file: &Path, timeout: Duration) -> Result<FileReport, Problem> {
     let mut child = Command::new(host)
         .arg("describe")
         .arg(file)
@@ -193,9 +218,9 @@ pub fn describe(host: &Path, file: &Path, timeout: Duration) -> Result<FileRepor
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("the plug-in did not answer in time".to_owned());
+                return Err("the plug-in did not answer in time".to_owned().into());
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         }
     };
     // A plug-in may leave a process of its own holding the pipe open.
@@ -208,22 +233,122 @@ pub fn describe(host: &Path, file: &Path, timeout: Duration) -> Result<FileRepor
         .rev()
         .find_map(|line| line.strip_prefix(REPORT_PREFIX));
     match answer {
-        Some(json) => serde_json::from_str(json).map_err(|e| format!("unreadable answer: {e}")),
-        None => Err(format!("the plug-in crashed the host ({status})")),
+        Some(json) => {
+            serde_json::from_str(json).map_err(|e| format!("unreadable answer: {e}").into())
+        }
+        None => Err(Problem {
+            reason: format!("the plug-in crashed the host ({status})"),
+            lasting: true,
+        }),
     }
 }
 
-/// Describe every plug-in file under `dirs`.
+/// Describe every plug-in file under `dirs`, asking each one.
 pub fn scan(host: &Path, dirs: &[PathBuf]) -> Scan {
+    let answers = describe_all(host, &find_files(dirs));
+    gather(
+        answers
+            .into_iter()
+            .map(|(file, answer)| (file, answer.map_err(|p| p.reason)))
+            .collect(),
+    )
+}
+
+/// Like [`scan`], but a file that has not changed since the last search answers from the cache at
+/// `cache`, which is then updated. With `afresh`, every file is asked again.
+pub fn scan_cached(host: &Path, dirs: &[PathBuf], cache: &Path, afresh: bool) -> Scan {
+    let Some(host_stamp) = cache::Stamp::of(host) else {
+        return scan(host, dirs);
+    };
+    let mut kept = cache::Cache::open(cache, host_stamp);
+    let files = find_files(dirs);
+    let mut answers: Vec<Option<Result<FileReport, String>>> = vec![None; files.len()];
+    let mut stamps = Vec::with_capacity(files.len());
+    let mut unknown = Vec::new();
+    for (file, answer) in files.iter().zip(&mut answers) {
+        let stamp = cache::Stamp::of(file);
+        stamps.push(stamp);
+        *answer = stamp
+            .filter(|_| !afresh)
+            .and_then(|s| kept.get(file, s).cloned());
+        if answer.is_none() {
+            unknown.push(file.clone());
+        }
+    }
+    let mut asked = describe_all(host, &unknown).into_iter();
+    for ((file, answer), stamp) in files.iter().zip(&mut answers).zip(stamps) {
+        if answer.is_some() {
+            continue;
+        }
+        let Some((_, found)) = asked.next() else {
+            break;
+        };
+        match (&found, stamp) {
+            (Ok(report), Some(stamp)) => kept.put(file, stamp, Ok(report.clone())),
+            (Err(problem), Some(stamp)) if problem.lasting => {
+                kept.put(file, stamp, Err(problem.reason.clone()));
+            }
+            _ => kept.forget(file),
+        }
+        *answer = Some(found.map_err(|p| p.reason));
+    }
+    // A cache that cannot be written only makes the next start slower.
+    let _ = kept.save(cache);
+    gather(
+        files
+            .into_iter()
+            .zip(answers.into_iter().flatten())
+            .collect(),
+    )
+}
+
+/// Ask about many files at once, in their order.
+fn describe_all(host: &Path, files: &[PathBuf]) -> Vec<(PathBuf, Result<FileReport, Problem>)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_HOSTS)
+        .min(files.len());
+    let next = AtomicUsize::new(0);
+    let mut found: Vec<(usize, Result<FileReport, Problem>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut answers = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(file) = files.get(i) else {
+                            return answers;
+                        };
+                        answers.push((i, ask(host, file, TIMEOUT)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .filter_map(|w| w.join().ok())
+            .flatten()
+            .collect()
+    });
+    found.sort_by_key(|(i, _)| *i);
+    found
+        .into_iter()
+        .filter_map(|(i, answer)| Some((files.get(i)?.clone(), answer)))
+        .collect()
+}
+
+type Answers = Vec<(PathBuf, Result<FileReport, String>)>;
+
+fn gather(answers: Answers) -> Scan {
     let mut result = Scan::default();
-    for file in find_files(dirs) {
+    for (file, answer) in answers {
         let mut fail = |reason: String| {
             result.failures.push(Failure {
                 file: file.clone(),
                 reason,
             });
         };
-        match describe(host, &file, TIMEOUT) {
+        match answer {
             Ok(report) => {
                 report.errors.into_iter().for_each(&mut fail);
                 result.plugins.extend(report.plugins);

@@ -28,21 +28,35 @@ pub(crate) struct Plugins {
 impl Plugins {
     /// Look for plug-ins on another thread. Does nothing useful without the host program.
     pub fn search() -> Self {
+        let mut plugins = Self::default();
+        plugins.look(false);
+        plugins
+    }
+
+    /// Ask every plug-in file again. What is playing stays until the new search ends.
+    pub fn search_afresh(&mut self) {
+        if !self.searching() {
+            self.look(true);
+        }
+    }
+
+    fn look(&mut self, afresh: bool) {
         let (tx, rx) = channel();
         let started = std::thread::Builder::new()
             .name("onda-plugin-search".into())
             .spawn(move || {
                 let found = onda_plugins::host_path().map(|host| {
-                    let scan = onda_plugins::scan(&host, &onda_plugins::search_paths());
+                    let dirs = onda_plugins::search_paths();
+                    let scan = match onda_plugins::cache_path() {
+                        Some(cache) => onda_plugins::scan_cached(&host, &dirs, &cache, afresh),
+                        None => onda_plugins::scan(&host, &dirs),
+                    };
                     (host, scan)
                 });
                 // Nobody waiting means the window has closed.
                 let _ = tx.send(found);
             });
-        Self {
-            pending: started.is_ok().then_some(rx),
-            ..Self::default()
-        }
+        self.pending = started.is_ok().then_some(rx);
     }
 
     pub fn searching(&self) -> bool {
