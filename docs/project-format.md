@@ -3,12 +3,18 @@
 UTF-8 JSON, written whole and then renamed over the old file:
 
 ```json
-{ "format": "onda-project", "version": 1, "project": { "name": "…", "sample_rate": 48000, … } }
+{ "format": "onda-project", "version": 2, "project": { "name": "…", "sample_rate": 48000, … } }
 ```
 
 - Imported audio is copied as 32-bit float WAV to `<name> Media/` beside the project; the file stores
   relative paths. Sources outside the project are never changed.
 - While there are unsaved changes, `<name>.ond.autosave` holds them (work with no file yet goes to
   `untitled.ond.autosave` in the state folder). Saving removes it.
-- A newer version or an unknown field is refused with an error rather than half read, and a file that
-  breaks an invariant (see `crates/project/src/validate.rs`) does not load.
+- A newer version is refused with an error rather than half read, and a file that breaks an
+  invariant (see `crates/project/src/validate.rs`) does not load. Version 1 files still open.
+- `layout` is the output format (`"2.0"`, `"5.1"`, `"7.1"`, `"5.1.2"`, `"5.1.4"`, `"7.1.2"`,
+  `"7.1.4"`, `"7.1.6"`, `"9.1.4"`, `"9.1.6"`) and each track's `surround` holds `front` (-1 back,
+  1 front), `height`, `width` and `lfe_db` (-96 and below is off). Both came with version 2 and
+  default when absent, so version 1 projects open as stereo.
+- Surround channels are in the order L R C LFE, rear surrounds, side surrounds, wides, then heights
+  from front to back.

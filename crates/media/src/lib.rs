@@ -200,10 +200,20 @@ pub fn encode(
 ) -> Result<Vec<u8>, MediaError> {
     audio.check()?;
     match format {
-        FileFormat::Wav => wav::encode(audio, sample),
+        FileFormat::Wav => wav::encode(audio, sample, None),
         FileFormat::Aiff => aiff::encode(audio, sample),
         FileFormat::Flac => flac::encode(audio, sample),
     }
+}
+
+/// Encode a WAV whose channel mask says which speakers the channels are for (0: unspecified).
+pub fn encode_wav(
+    audio: &AudioData,
+    sample: SampleFormat,
+    mask: u32,
+) -> Result<Vec<u8>, MediaError> {
+    audio.check()?;
+    wav::encode(audio, sample, Some(mask))
 }
 
 /// Encode and write a file, replacing it only once the new one is complete on disk.

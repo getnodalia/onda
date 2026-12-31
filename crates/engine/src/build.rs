@@ -4,11 +4,13 @@
 use std::collections::HashSet;
 
 use onda_dsp::{EffectKind, create};
-use onda_project::{Content, Output, Project, Target, Track};
+use onda_project::{Content, MAX_OUTPUTS, Output, Project, Target, Track, TrackKind};
 
 use crate::{
     CHUNK, ClipPlayer, Curve, Engine, EngineError, Feed, Lag, Level, MediaPool, NoteEvent, Slot,
-    Strip, instruments::Instrument,
+    Strip, groups,
+    instruments::Instrument,
+    surround::{Panner, Position},
 };
 
 impl Engine {
@@ -68,6 +70,9 @@ impl Engine {
         let mut engine = Self {
             click: crate::Click::new(project.tempo.clone()),
             sample_rate: rate,
+            layout: project.layout,
+            downmix: project.layout.downmix(),
+            out: Box::new([[0.0; CHUNK]; MAX_OUTPUTS]),
             strips,
             position: 0,
             playing: false,
@@ -139,6 +144,15 @@ fn curve(project: &Project, track: &Track, target: &Target) -> Option<Curve> {
 
 fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, EngineError> {
     let rate = project.sample_rate;
+    let mixes = matches!(track.kind, TrackKind::Bus | TrackKind::Master);
+    let channels = if mixes { project.layout.channels() } else { 2 };
+    let panner = (!mixes && project.layout.is_surround()).then(|| {
+        let at = Position {
+            pan: track.pan,
+            place: track.surround,
+        };
+        Panner::new(project.layout, at, rate)
+    });
     let mut clips = Vec::new();
     let mut events = Vec::new();
     for clip in track.clips.iter().filter(|c| !c.muted) {
@@ -192,12 +206,19 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
             .ok_or_else(|| EngineError(format!("unknown effect {:?}", device.kind)))?;
         let info = kind.params();
         let mut effect = create(kind, rate as f32);
+        let mut more: Vec<_> = groups(channels)
+            .skip(1)
+            .map(|_| create(kind, rate as f32))
+            .collect();
         let values: Vec<f32> = info
             .iter()
             .enumerate()
             .map(|(i, p)| {
                 let value = p.clamp(device.params.get(p.id).copied().unwrap_or(p.default));
                 effect.set(i, value);
+                for effect in &mut more {
+                    effect.set(i, value);
+                }
                 value
             })
             .collect();
@@ -215,6 +236,7 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
             device: device.id,
             kind,
             effect,
+            more,
             info,
             values,
             curves,
@@ -230,13 +252,16 @@ fn strip(project: &Project, media: &MediaPool, track: &Track) -> Result<Strip, E
         slots,
         volume_db: track.volume_db,
         pan: track.pan,
+        place: track.surround,
         audible: true,
         volume_curve: curve(project, track, &Target::Volume),
         pan_curve: curve(project, track, &Target::Pan),
+        place_curves: [Target::Front, Target::Height, Target::Width, Target::Lfe]
+            .map(|target| curve(project, track, &target)),
+        panner,
         feeds: Vec::new(),
         gain: (0.0, 0.0),
-        left: [0.0; CHUNK],
-        right: [0.0; CHUNK],
+        buffers: vec![[0.0; CHUNK]; channels],
         level: Level::default(),
     })
 }
@@ -261,7 +286,7 @@ fn compensate(strips: &mut [Strip]) -> usize {
         let out = output.get(i).copied().unwrap_or(0);
         for feed in &mut strip.feeds {
             let at = input.get(feed.target).copied().unwrap_or(out);
-            feed.lag = Lag::new(at.saturating_sub(out));
+            feed.lag = Lag::new(at.saturating_sub(out), strip.buffers.len());
         }
     }
     output.last().copied().unwrap_or(0)

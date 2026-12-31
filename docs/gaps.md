@@ -17,3 +17,8 @@ Pick from the top. Each closed gap updates its row in [parity.md](parity.md).
 | 11 | No app icon or installers | |
 | 12 | Global menu on Linux not verified on a desktop that shows it | |
 | 13 | The interface has no automated tests of its gestures | a regression in drag or selection shows only by hand |
+| 14 | Surround never heard on real hardware; immersive channel order on multichannel devices is not mapped per speaker | speakers may need patching by hand |
+| 15 | Effects on surround buses and the master run on channel pairs without linking | a compressor can shift the image |
+| 16 | No notation view | parts cannot be written or printed as a score |
+| 17 | No script language, MCP server or AI assistant | automation of the app needs `onda-cli` |
+| 18 | No video track | music cannot be cut to picture |

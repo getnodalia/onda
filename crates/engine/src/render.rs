@@ -12,13 +12,15 @@ pub struct RenderOptions {
     pub start: u64,
     /// One past the last; `None` renders to the end of the last clip plus the effects' tails.
     pub end: Option<u64>,
+    /// Fold a surround mix down to stereo.
+    pub downmix: bool,
 }
 
 /// Longest effect tail added after the last clip, in seconds.
 const MAX_TAIL_SECONDS: u64 = 20;
 
-/// Render the mix to stereo. The loop is ignored, the engine's latency removed, and the same
-/// project always gives the same samples.
+/// Render the mix with every channel of the project's format, or folded down to stereo. The loop
+/// is ignored, the engine's latency removed, and the same project always gives the same samples.
 pub fn render(
     project: &Project,
     media: &MediaPool,
@@ -43,23 +45,41 @@ pub fn render(
                 .saturating_add(tail.min(rate * MAX_TAIL_SECONDS))
         }
     };
+    let channels = if options.downmix {
+        2
+    } else {
+        project.layout.channels()
+    };
     let frames = end.saturating_sub(options.start);
-    if frames.saturating_mul(2) > MAX_SAMPLES as u64 {
+    if frames.saturating_mul(channels as u64) > MAX_SAMPLES as u64 {
         return Err(EngineError("the mix is too long to render".into()));
     }
     let frames = frames as usize;
     let latency = engine.latency();
-    let mut left = vec![0.0; frames + latency];
-    let mut right = vec![0.0; frames + latency];
+    let mut mix = vec![vec![0.0; frames + latency]; channels];
     engine.seek(options.start);
     engine.play();
-    for (l, r) in left.chunks_mut(4_096).zip(right.chunks_mut(4_096)) {
-        engine.process(l, r);
+    let mut at = 0;
+    while at < frames + latency {
+        let block = 4_096.min(frames + latency - at);
+        let mut slices: Vec<&mut [f32]> = mix
+            .iter_mut()
+            .filter_map(|c| c.get_mut(at..at + block))
+            .collect();
+        if options.downmix {
+            if let [left, right] = slices.as_mut_slice() {
+                engine.process(left, right);
+            }
+        } else {
+            engine.process_channels(&mut slices);
+        }
+        at += block;
     }
-    left.drain(..latency.min(left.len()));
-    right.drain(..latency.min(right.len()));
+    for channel in &mut mix {
+        channel.drain(..latency.min(channel.len()));
+    }
     Ok(AudioData {
         sample_rate: project.sample_rate,
-        channels: vec![left, right],
+        channels: mix,
     })
 }

@@ -184,6 +184,15 @@ impl Project {
                     && (-1.0..=1.0).contains(&track.pan),
                 || format!("{}: volume or pan out of range", track.name),
             )?;
+            let place = track.surround;
+            check(
+                (-1.0..=1.0).contains(&place.front)
+                    && (0.0..=1.0).contains(&place.height)
+                    && (0.0..=1.0).contains(&place.width)
+                    && place.lfe_db.is_finite()
+                    && place.lfe_db <= limits::MAX_VOLUME_DB,
+                || format!("{}: surround position out of range", track.name),
+            )?;
             check(
                 (track.kind == TrackKind::Instrument) == track.instrument.is_some(),
                 || format!("{}: only instrument tracks have an instrument", track.name),
@@ -293,7 +302,12 @@ fn validate_lanes(track: &Track) -> Result<(), Invalid> {
             || "two automation lanes for one control".into(),
         )?;
         match &lane.target {
-            Target::Volume | Target::Pan => {}
+            Target::Volume
+            | Target::Pan
+            | Target::Front
+            | Target::Height
+            | Target::Width
+            | Target::Lfe => {}
             Target::Send(target) => check(track.sends.iter().any(|s| s.target == *target), || {
                 "automation of a missing send".into()
             })?,

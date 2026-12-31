@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use onda_project::Id;
+use onda_project::{Id, Layout, MAX_OUTPUTS};
 
 use crate::{Engine, Level};
 
@@ -30,6 +30,7 @@ struct Meter {
     id: AtomicU64,
     left: AtomicU32,
     right: AtomicU32,
+    channels: [AtomicU32; MAX_OUTPUTS],
 }
 
 struct Shared {
@@ -159,9 +160,15 @@ impl Controller {
     pub fn level(&self, track: Id) -> Level {
         for meter in &self.shared.meters {
             if meter.id.load(Ordering::Relaxed) == track + 1 {
+                let read = |v: &AtomicU32| f32::from_bits(v.swap(0, Ordering::Relaxed));
+                let mut channels = [0.0; MAX_OUTPUTS];
+                for (out, channel) in channels.iter_mut().zip(&meter.channels) {
+                    *out = read(channel);
+                }
                 return Level {
-                    left: f32::from_bits(meter.left.swap(0, Ordering::Relaxed)),
-                    right: f32::from_bits(meter.right.swap(0, Ordering::Relaxed)),
+                    left: read(&meter.left),
+                    right: read(&meter.right),
+                    channels,
                 };
             }
         }
@@ -244,16 +251,48 @@ impl Processor {
         }
     }
 
-    /// Fill the output buffers. Safe to call from the audio callback.
+    /// Fill a stereo output. Safe to call from the audio callback.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.receive();
         self.retire();
+        match &mut self.engine {
+            Some(engine) => engine.process(left, right),
+            None => {
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+        }
+        self.report();
+    }
+
+    /// The format of what is loaded, after applying what the interface asked for.
+    pub fn layout(&mut self) -> Layout {
+        self.receive();
+        self.engine
+            .as_ref()
+            .map_or_else(Layout::default, Engine::layout)
+    }
+
+    /// Fill one buffer for every channel of the format. Safe to call from the audio callback.
+    pub fn process_channels<B: AsMut<[f32]>>(&mut self, out: &mut [B]) {
+        self.receive();
+        self.retire();
+        match &mut self.engine {
+            Some(engine) => engine.process_channels(out),
+            None => {
+                for buffer in out {
+                    buffer.as_mut().fill(0.0);
+                }
+            }
+        }
+        self.report();
+    }
+
+    /// Tell the interface where playback is and how loud each strip was.
+    fn report(&mut self) {
         let Some(engine) = &mut self.engine else {
-            left.fill(0.0);
-            right.fill(0.0);
             return;
         };
-        engine.process(left, right);
         self.shared
             .position
             .store(engine.position, Ordering::Relaxed);
@@ -268,6 +307,9 @@ impl Processor {
             meter
                 .right
                 .fetch_max(level.right.to_bits(), Ordering::Relaxed);
+            for (out, value) in meter.channels.iter().zip(level.channels) {
+                out.fetch_max(value.to_bits(), Ordering::Relaxed);
+            }
         }
     }
 }

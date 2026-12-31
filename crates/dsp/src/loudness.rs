@@ -65,6 +65,8 @@ pub struct LoudnessReport {
 /// Feed audio in blocks, then ask for the report.
 pub struct LoudnessMeter {
     filters: Vec<[Biquad; 2]>,
+    /// How much each channel counts.
+    weights: Vec<f64>,
     hop: usize,
     filled: usize,
     energy: Vec<f64>,
@@ -76,9 +78,22 @@ pub struct LoudnessMeter {
 const MAX_PIECES: usize = 864_000;
 
 impl LoudnessMeter {
+    /// A meter for mono, stereo or 5.1 in the WAV order L R C LFE Ls Rs.
     pub fn new(sample_rate: u32, channels: usize) -> Self {
-        let rate = f64::from(sample_rate.clamp(8_000, 768_000));
         let channels = channels.clamp(1, 8);
+        let weights = (0..channels).map(|c| Self::weight(c, channels)).collect();
+        Self::with_weights(sample_rate, weights)
+    }
+
+    /// A meter for any set of channels, given how much each one counts (ITU-R BS.1770-4: 1.41
+    /// beside the listener, 0 for the LFE, 1 for the rest). At most 32 channels.
+    pub fn with_weights(sample_rate: u32, mut weights: Vec<f64>) -> Self {
+        weights.truncate(32);
+        if weights.is_empty() {
+            weights.push(1.0);
+        }
+        let rate = f64::from(sample_rate.clamp(8_000, 768_000));
+        let channels = weights.len();
         let [shelf, highpass] = k_weighting(rate);
         Self {
             filters: vec![[Biquad::new(shelf), Biquad::new(highpass)]; channels],
@@ -86,6 +101,7 @@ impl LoudnessMeter {
             filled: 0,
             energy: vec![0.0; channels],
             pieces: Vec::new(),
+            weights,
         }
     }
 
@@ -123,7 +139,8 @@ impl LoudnessMeter {
                     .energy
                     .iter()
                     .enumerate()
-                    .map(|(ch, e)| Self::weight(ch, count) * e / self.hop as f64)
+                    .zip(&self.weights)
+                    .map(|((_, e), weight)| weight * e / self.hop as f64)
                     .sum();
                 if self.pieces.len() < MAX_PIECES {
                     self.pieces.push(sum);

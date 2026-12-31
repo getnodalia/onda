@@ -13,7 +13,7 @@ use nodui_kit_core::scene::{Color, Painter, Stroke};
 use nodui_kit_core::tree::{EventCx, LayoutCx, Widget};
 use nodui_kit_core::view::View;
 use onda_dsp::{EffectKind, SILENCE_DB, gain_to_db};
-use onda_project::{Id, Project, Track, TrackKind};
+use onda_project::{Id, MAX_OUTPUTS, Project, Track, TrackKind};
 use serde_json::json;
 
 use crate::draw::{chip, label, line, outline, rect};
@@ -58,6 +58,7 @@ pub(crate) fn fader_position(db: f32) -> f32 {
 enum Drag {
     Fader { track: Id, grab: f32 },
     Pan { track: Id, from: f32, at: Point },
+    Place { track: Id, x: f32 },
 }
 
 pub(crate) struct Mixer {
@@ -97,6 +98,33 @@ fn pan_rect(x: f32) -> Rect {
         PAN_RADIUS * 2.0 + 12.0,
         PAN_RADIUS * 2.0 + 8.0,
     )
+}
+
+/// Half the side of the surround pad that replaces the pan knob.
+const PAD: f32 = 16.0;
+
+fn pad_centre(x: f32) -> Point {
+    Point::new(x + (STRIP - 6.0) * 0.5, PAN_Y)
+}
+
+/// Where in the room a point of the strip's pad is: left to right and back to front, -1 to 1.
+fn pad_position(x: f32, at: Point) -> (f32, f32) {
+    let centre = pad_centre(x);
+    let round = |v: f32| (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
+    (
+        round((at.x - centre.x) / PAD),
+        round((centre.y - at.y) / PAD),
+    )
+}
+
+/// Whether the strip places its track among the speakers, rather than panning it.
+fn placed(m: &Model, track: &Track) -> bool {
+    m.project.layout.is_surround() && matches!(track.kind, TrackKind::Audio | TrackKind::Instrument)
+}
+
+/// Whether the strip carries every channel of a surround mix.
+fn full_format(m: &Model, track: &Track) -> bool {
+    m.project.layout.is_surround() && matches!(track.kind, TrackKind::Bus | TrackKind::Master)
 }
 
 fn fader_rect(x: f32, size: Size) -> Rect {
@@ -234,7 +262,19 @@ impl Mixer {
             drop(m);
             return self.moved(cx, p);
         }
-        if pan_rect(x).contains(at) {
+        if placed(&m, track) && pan_rect(x).contains(at) {
+            if double {
+                self.s
+                    .run("track.set", json!({ "track": id, "pan": 0, "front": 1 }));
+                return true;
+            }
+            self.drag = Some(Drag::Place { track: id, x });
+            self.s.push(Action::BeginGesture);
+            cx.capture_pointer();
+            drop(m);
+            return self.moved(cx, p);
+        }
+        if !full_format(&m, track) && pan_rect(x).contains(at) {
             if double {
                 self.s.run("track.set", json!({ "track": id, "pan": 0 }));
                 return true;
@@ -285,13 +325,26 @@ impl Mixer {
                 self.s
                     .run("track.set", json!({ "track": track, "pan": pan }));
             }
+            Some(Drag::Place { track, x }) => {
+                let (pan, front) = pad_position(x, at);
+                self.s.run(
+                    "track.set",
+                    json!({ "track": track, "pan": pan, "front": front }),
+                );
+            }
             None => {
                 let m = self.s.model.borrow();
                 self.cursor = match self.strip_at(&m, at) {
                     Some((_, _, x)) if fader_rect(x, self.size).contains(at) => {
                         Cursor::ResizeVertical
                     }
-                    Some((_, _, x)) if pan_rect(x).contains(at) => Cursor::ResizeHorizontal,
+                    Some((_, id, x)) if pan_rect(x).contains(at) => {
+                        match strips(&m.project).find(|t| t.id == id) {
+                            Some(t) if placed(&m, t) => Cursor::Hand,
+                            Some(t) if full_format(&m, t) => Cursor::Default,
+                            _ => Cursor::ResizeHorizontal,
+                        }
+                    }
                     Some((_, _, x)) if device_area(x).contains(at) => Cursor::Hand,
                     _ => Cursor::Default,
                 };
@@ -401,7 +454,21 @@ impl Mixer {
                 c.dim,
             );
         }
-        self.pan(p, m, track, x);
+        if placed(m, track) {
+            self.pad(p, m, track, x);
+        } else if full_format(m, track) {
+            label(
+                p,
+                x + (STRIP - 6.0) * 0.5 - 14.0,
+                PAN_Y - 7.0,
+                40.0,
+                12.0,
+                m.project.layout.id(),
+                c.dim,
+            );
+        } else {
+            self.pan(p, m, track, x);
+        }
         self.fader(p, m, size, track, x, level);
         if track.kind != TrackKind::Master {
             chip(p, mute_chip(x, size), "M", track.mute, c.warning, &c);
@@ -457,6 +524,44 @@ impl Mixer {
         );
     }
 
+    /// The room seen from above, with the speakers at ear level and where the track is.
+    fn pad(&self, p: &mut Painter, m: &Model, track: &Track, x: f32) {
+        let c = m.colors;
+        let centre = pad_centre(x);
+        outline(
+            p,
+            rect(
+                centre.x - PAD - 3.0,
+                centre.y - PAD - 3.0,
+                PAD * 2.0 + 6.0,
+                PAD * 2.0 + 6.0,
+            ),
+            6.0,
+            c.control,
+            c.line,
+        );
+        let at = |x: f32, y: f32| Point::new(centre.x + x * PAD, centre.y - y * PAD);
+        for speaker in m.project.layout.speakers() {
+            if speaker.z > 0.0 || speaker.name == "LFE" {
+                continue;
+            }
+            let s = at(speaker.x, speaker.y);
+            p.fill(rect(s.x - 1.5, s.y - 1.5, 3.0, 3.0), 1.5, c.faint);
+        }
+        let place = &track.surround;
+        let left = at((track.pan - place.width).clamp(-1.0, 1.0), place.front);
+        let right = at((track.pan + place.width).clamp(-1.0, 1.0), place.front);
+        p.line(
+            vec![left, right],
+            Stroke {
+                width: 1.5,
+                color: c.accent,
+            },
+        );
+        let dot = at(track.pan, place.front);
+        p.fill(rect(dot.x - 3.5, dot.y - 3.5, 7.0, 7.0), 3.5, c.accent);
+    }
+
     fn fader(
         &self,
         p: &mut Painter,
@@ -506,18 +611,40 @@ impl Mixer {
                 c.success
             }
         };
-        let (left, right, hold) = level.map_or((0.0, 0.0, 0.0), |l| (l.left, l.right, l.hold));
-        for (i, value) in [left, right].into_iter().enumerate() {
-            let mx = x + 66.0 + i as f32 * 9.0;
-            p.fill(rect(mx, top, 6.0, span), 2.0, c.track);
+        let hold = level.map_or(0.0, |l| l.hold);
+        // One bar for each side, or one for every speaker of a bus or master in surround.
+        let stereo = [
+            level.map_or(0.0, |l| l.left),
+            level.map_or(0.0, |l| l.right),
+        ];
+        let (values, from, step): (&[f32], f32, f32) = if full_format(m, track) {
+            let count = m.project.layout.channels();
+            let values = level.map_or(&[0.0; MAX_OUTPUTS][..], |l| &l.channels[..]);
+            (
+                values.get(..count).unwrap_or(values),
+                x + 61.0,
+                44.0 / count as f32,
+            )
+        } else {
+            (&stereo, x + 66.0, 9.0)
+        };
+        let width = (step - 0.75).min(6.0);
+        for (i, &value) in values.iter().enumerate() {
+            let mx = from + i as f32 * step;
+            p.fill(rect(mx, top, width, span), width * 0.33, c.track);
             if value > 0.0 {
                 let height = height_of(value);
-                p.fill(rect(mx, bottom - height, 6.0, height), 2.0, color_of(value));
+                p.fill(
+                    rect(mx, bottom - height, width, height),
+                    width * 0.33,
+                    color_of(value),
+                );
             }
         }
         if hold > 0.0 {
             let y = bottom - height_of(hold);
-            p.fill(rect(x + 66.0, y - 1.0, 15.0, 2.0), 1.0, color_of(hold));
+            let across = step * values.len().saturating_sub(1) as f32 + width;
+            p.fill(rect(from, y - 1.0, across, 2.0), 1.0, color_of(hold));
             let db = gain_to_db(hold);
             label(
                 p,

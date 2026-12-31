@@ -600,3 +600,95 @@ fn stems_are_one_file_per_playing_track_all_the_same_length() {
     }
     assert!(lengths.windows(2).all(|w| w[0] == w[1]), "{lengths:?}");
 }
+
+#[test]
+fn a_surround_project_is_set_placed_saved_and_exported() {
+    let folder = Folder::new("surround");
+    let mut s = demo();
+    run(&mut s, "project.layout", json!({"layout": "9.1.6"}));
+    let track = s.project().tracks[0].id;
+    run(
+        &mut s,
+        "track.set",
+        json!({"track": track, "front": -0.5, "height": 0.75, "width": 0.25, "lfe_db": -6.0}),
+    );
+    assert_eq!(mix(&s).len(), 16);
+    let info = run(&mut s, "project.info", json!({}));
+    assert_eq!(info["layout"], "9.1.6");
+
+    let wav = folder.file("mix.wav");
+    run(&mut s, "file.export", json!({"path": wav}));
+    let bytes = std::fs::read(&wav).unwrap();
+    assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 16);
+    let down = folder.file("down.wav");
+    run(
+        &mut s,
+        "file.export",
+        json!({"path": down, "downmix": true}),
+    );
+    let bytes = std::fs::read(&down).unwrap();
+    assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 2);
+    let flac = folder.file("mix.flac");
+    assert!(s.execute("file.export", &json!({"path": flac})).is_err());
+
+    let path = folder.file("song.ond");
+    run(&mut s, "file.save", json!({"path": path}));
+    let mut reopened = Session::default();
+    run(&mut reopened, "file.open", json!({"path": path}));
+    assert_eq!(
+        reopened.project().layout,
+        onda_project::Layout::Immersive916
+    );
+    assert_eq!(reopened.project().tracks[0].surround.height, 0.75);
+
+    assert!(
+        s.execute("project.layout", &json!({"layout": "11.1"}))
+            .is_err()
+    );
+    assert!(
+        s.execute("track.set", &json!({"track": track, "height": "up"}))
+            .is_err()
+    );
+    assert_eq!(s.project().layout, onda_project::Layout::Immersive916);
+    run(&mut s, "track.set", json!({"track": track, "height": 7.0}));
+    assert_eq!(s.project().tracks[0].surround.height, 1.0);
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project().layout, onda_project::Layout::Stereo);
+}
+
+#[test]
+fn a_five_one_mix_says_which_speaker_each_channel_is() {
+    let folder = Folder::new("mask");
+    let mut s = demo();
+    run(&mut s, "project.layout", json!({"layout": "5.1"}));
+    let wav = folder.file("mix.wav");
+    run(&mut s, "file.export", json!({"path": wav}));
+    let bytes = std::fs::read(&wav).unwrap();
+    // WAVE_FORMAT_EXTENSIBLE: the mask follows the format's first 20 bytes.
+    assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 0xFFFE);
+    assert_eq!(
+        u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]),
+        0x3F
+    );
+}
+
+#[test]
+fn a_version_one_project_opens_as_stereo() {
+    let folder = Folder::new("v1");
+    let mut s = demo();
+    let path = folder.file("old.ond");
+    run(&mut s, "file.save", json!({"path": path}));
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["version"] = json!(1);
+    file["project"].as_object_mut().unwrap().remove("layout");
+    for track in file["project"]["tracks"].as_array_mut().unwrap() {
+        track.as_object_mut().unwrap().remove("surround");
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+    let mut reopened = Session::default();
+    run(&mut reopened, "file.open", json!({"path": path}));
+    assert_eq!(reopened.project().layout, onda_project::Layout::Stereo);
+    assert_eq!(content(&reopened).tracks, content(&s).tracks);
+}

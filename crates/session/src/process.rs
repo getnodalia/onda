@@ -180,6 +180,7 @@ pub(crate) fn stems(session: &Session, p: &Params) -> Result<Value, CommandError
             RenderOptions {
                 start: 0,
                 end: Some(end),
+                downmix: false,
             },
         )?;
         let path = folder.join(format!(
@@ -187,7 +188,7 @@ pub(crate) fn stems(session: &Session, p: &Params) -> Result<Value, CommandError
             i + 1,
             crate::files::safe(&name)
         ));
-        onda_media::write_file(&path, &audio, format, SampleFormat::Int24)?;
+        crate::commands::write_mix(&path, &audio, format, SampleFormat::Int24, solo.layout)?;
         written.push(path);
     }
     Ok(json!({ "files": written }))

@@ -18,6 +18,8 @@ engine. In early development; there is no release yet.
 - **Mixing and export:** a mixer with inserts, sends and meters; a metronome; export WAV, AIFF or
   FLAC (16, 24, 32 bit), one file per track (stems), and measure loudness (BS.1770: integrated,
   range, true peak).
+- **Surround:** mix in 5.1, 7.1 and immersive formats up to 9.1.6: place each track in the room,
+  send to the LFE, meter every speaker, export surround WAV or a stereo fold-down.
 - **Safety:** 200 steps of undo, autosave every minute with recovery, and files replaced only once
   complete.
 - **Headless:** `onda-cli` runs every edit command, renders, converts and measures.
@@ -26,8 +28,9 @@ The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No third-party plug-ins (VST, CLAP, LV2), no warping to the tempo, no MIDI keyboard input, no
-latency compensation for recording, and only volume can be automated.
+No third-party plug-ins (VST3, CLAP, AU, LV2), no notation, no video, no scripting or AI assistant,
+no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and only
+volume can be automated in the interface. Surround has not been heard on surround hardware.
 Recording and playback have not been tried on real hardware yet. See [docs/gaps.md](docs/gaps.md) and
 [ROADMAP.md](ROADMAP.md).
 

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const FORMAT: &str = "onda-project";
 /// The extension of project files: the first three letters of the app's name.
 pub const EXTENSION: &str = "ond";
-pub const FORMAT_VERSION: u32 = 1;
+/// 2 added the output format and the surround positions; version 1 files open as stereo.
+pub const FORMAT_VERSION: u32 = 2;
 /// Largest project file read.
 pub const MAX_PROJECT_BYTES: usize = 64 << 20;
 

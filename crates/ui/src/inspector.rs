@@ -5,7 +5,7 @@ use egui::{Align, Layout, RichText, ScrollArea, Sense, Ui, vec2};
 use nodalia_theme::Palette;
 use nodalia_theme::for_egui::color;
 use nodalia_theme::slider::Slider;
-use onda_project::{Content, Id, Output, TrackKind};
+use onda_project::{Content, Id, Output, SILENT_DB, TrackKind};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -13,6 +13,7 @@ use crate::i18n::Lang;
 use crate::icons::{self, Ink};
 use crate::mixer::kind_name;
 use crate::shared::{Action, Shared, beats};
+use crate::surround;
 use crate::widgets::{is_dark, section};
 
 /// The colours a track can take.
@@ -100,7 +101,7 @@ pub(crate) fn param_name(lang: Lang, id: &str, english: &'static str) -> &'stati
 }
 
 /// A slider whose drag is one undo step.
-fn slider(
+pub(crate) fn slider(
     ui: &mut Ui,
     s: &Shared,
     slider: impl FnOnce(&mut f64) -> Slider<'_>,
@@ -175,6 +176,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         .map(|t| (t.id, t.name.clone()))
         .collect();
     let rate = f64::from(project.sample_rate.max(1));
+    let layout = project.layout;
     let clip = clip.and_then(|c| project.clip(c).cloned());
     let s = app.shared.clone();
     let name_edit = &mut app.name_edit;
@@ -227,6 +229,14 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
             swatches(ui, &palette, &s, track.id, track.color);
         }
 
+        if track.kind == TrackKind::Master {
+            section(ui, &palette, lang.tr("Format"));
+            surround::format(ui, &s, lang, layout);
+            if layout.is_surround() {
+                surround::speakers(ui, &palette, &s, layout, track.id);
+            }
+        }
+
         section(ui, &palette, lang.tr("Mix"));
         let id = track.id;
         caption(ui, &palette, lang.tr("Volume"));
@@ -237,14 +247,60 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
             f64::from(track.volume_db.max(-60.0)),
             |v| ("track.set", json!({ "track": id, "volume_db": v })),
         );
-        caption(ui, &palette, lang.tr("Pan"));
-        slider(
-            ui,
-            &s,
-            |v| Slider::new(v, -1.0..=1.0).max_decimals(2),
-            f64::from(track.pan),
-            |v| ("track.set", json!({ "track": id, "pan": v })),
-        );
+        // In surround a track is placed in the room, and buses and the master keep every channel.
+        if !layout.is_surround() {
+            caption(ui, &palette, lang.tr("Pan"));
+            slider(
+                ui,
+                &s,
+                |v| Slider::new(v, -1.0..=1.0).max_decimals(2),
+                f64::from(track.pan),
+                |v| ("track.set", json!({ "track": id, "pan": v })),
+            );
+        } else if matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) {
+            caption(ui, &palette, lang.tr("Surround position"));
+            surround::pad(ui, &palette, &s, layout, &track);
+            let place = track.surround;
+            if layout.speakers().iter().any(|x| x.z > 0.0) {
+                caption(ui, &palette, lang.tr("Height"));
+                slider(
+                    ui,
+                    &s,
+                    |v| Slider::new(v, 0.0..=1.0).max_decimals(2),
+                    f64::from(place.height),
+                    |v| ("track.set", json!({ "track": id, "height": v })),
+                );
+            }
+            caption(ui, &palette, lang.tr("Width"));
+            slider(
+                ui,
+                &s,
+                |v| Slider::new(v, 0.0..=1.0).max_decimals(2),
+                f64::from(place.width),
+                |v| ("track.set", json!({ "track": id, "width": v })),
+            );
+            // The bottom of the slider turns the send off.
+            let off = lang.tr("Off");
+            caption(ui, &palette, lang.tr("LFE send"));
+            slider(
+                ui,
+                &s,
+                |v| {
+                    Slider::new(v, -60.0..=6.0).custom_formatter(move |db, _| {
+                        if db <= -60.0 {
+                            off.into()
+                        } else {
+                            format!("{db:.1} dB")
+                        }
+                    })
+                },
+                f64::from(place.lfe_db.max(-60.0)),
+                |v| {
+                    let db = if v <= -60.0 { f64::from(SILENT_DB) } else { v };
+                    ("track.set", json!({ "track": id, "lfe_db": db }))
+                },
+            );
+        }
         if track.kind != TrackKind::Master {
             caption(ui, &palette, lang.tr("Output"));
             let current = match track.output {
