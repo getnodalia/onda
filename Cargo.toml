@@ -14,6 +14,7 @@ publish = false
 onda-time = { path = "crates/time" }
 onda-dsp = { path = "crates/dsp" }
 onda-media = { path = "crates/media" }
+onda-notation = { path = "crates/notation" }
 onda-project = { path = "crates/project" }
 onda-engine = { path = "crates/engine" }
 onda-session = { path = "crates/session" }

@@ -9,6 +9,7 @@ mod commands;
 mod demo;
 mod files;
 mod lanes;
+mod notation;
 mod params;
 mod process;
 
@@ -25,6 +26,7 @@ use serde_json::Value;
 pub use commands::{COMMANDS, CommandInfo, target_text};
 pub use files::{autosave_path, newer_autosave};
 pub use lanes::{LaneInfo, Owner, lane, lanes};
+pub use notation::{score, score_key};
 
 /// Undo steps kept.
 const HISTORY: usize = 200;

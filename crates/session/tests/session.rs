@@ -232,7 +232,13 @@ fn hostile_parameters_are_refused_and_change_nothing() {
     for command in COMMANDS {
         // Commands that touch files are covered below.
         if command.id.starts_with("file.")
-            || ["media.import", "midi.import", "midi.export"].contains(&command.id)
+            || [
+                "media.import",
+                "midi.import",
+                "midi.export",
+                "notation.export",
+            ]
+            .contains(&command.id)
         {
             continue;
         }
@@ -395,6 +401,63 @@ fn export_import_and_midi_round_trip() {
     assert_eq!(notes.project().tempo.milli_bpm_at(0), 108_000);
     let report = run(&mut s, "analyze.loudness", json!({}));
     assert!(report["integrated_lufs"].as_f64().unwrap() < -5.0);
+}
+
+#[test]
+fn the_score_is_written_as_musicxml() {
+    let dir = Folder::new("score");
+    let mut s = Session::default();
+    run(&mut s, "file.demo", json!({}));
+    let tracks = s
+        .project()
+        .tracks
+        .iter()
+        .filter(|t| t.instrument.is_some())
+        .count();
+    let out = run(
+        &mut s,
+        "notation.export",
+        json!({ "path": dir.file("song") }),
+    );
+    assert_eq!(out["parts"].as_u64().unwrap() as usize, tracks);
+    let xml = std::fs::read_to_string(dir.file("song.musicxml")).unwrap();
+    assert_eq!(xml.matches("<part id=").count(), tracks);
+    // Every part is as long as the longest.
+    let bars: Vec<usize> = xml
+        .split("<part id=")
+        .skip(1)
+        .map(|p| p.matches("<measure number=").count())
+        .collect();
+    assert!(bars.iter().all(|&b| b == bars[0]), "{bars:?}");
+    let track = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| {
+            t.instrument
+                .as_ref()
+                .is_some_and(|i| i.kind.id() != "drums")
+        })
+        .unwrap()
+        .id;
+    let one = run(
+        &mut s,
+        "notation.export",
+        json!({ "path": dir.file("one.xml"), "track": track, "key": 99 }),
+    );
+    assert_eq!(one["parts"], 1);
+    let xml = std::fs::read_to_string(dir.file("one.xml")).unwrap();
+    assert!(xml.contains("<fifths>7</fifths>"));
+    for bad in [json!({}), json!({ "path": dir.file("x"), "track": 9999 })] {
+        assert!(s.execute("notation.export", &bad).is_err());
+    }
+    let mut empty = Session::default();
+    assert!(
+        empty
+            .execute("notation.export", &json!({ "path": dir.file("none") }))
+            .is_err()
+    );
+    assert!(!std::path::Path::new(&dir.file("none.musicxml")).exists());
 }
 
 /// The first clip of the track called `name`.

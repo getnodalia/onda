@@ -10,6 +10,7 @@ use std::process::{Command, ExitCode};
 /// The crates each crate may depend on. A crate missing here fails the layering check.
 const LAYERS: &[(&str, &[&str])] = &[
     ("onda-time", &[]),
+    ("onda-notation", &["onda-time"]),
     ("onda-dsp", &[]),
     ("onda-media", &["onda-time"]),
     ("onda-project", &["onda-time"]),
@@ -25,6 +26,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "onda-media",
             "onda-project",
             "onda-engine",
+            "onda-notation",
         ],
     ),
     ("onda-io", &["onda-media", "onda-engine"]),
@@ -38,6 +40,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "onda-engine",
             "onda-session",
             "onda-io",
+            "onda-notation",
         ],
     ),
     ("onda", &["onda-ui"]),

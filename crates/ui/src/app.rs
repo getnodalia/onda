@@ -26,6 +26,7 @@ use crate::i18n::Lang;
 use crate::mixer::Mixer;
 use crate::prefs::{Prefs, Theme, state_dir};
 use crate::roll::{ROW, Roll};
+use crate::score::ScoreView;
 use crate::shared::{Action, Level, Model, Peaks, Shared, Snap, Tool, beats};
 use crate::theme::Colors;
 
@@ -44,6 +45,7 @@ pub(crate) enum Dock {
     #[default]
     Notes,
     Devices,
+    Score,
 }
 
 /// A copied clip: the track it came from, how long after the first one it started and the clip.
@@ -63,6 +65,8 @@ pub struct Options {
     pub roll: bool,
     /// Show the first clip's track in the device rack.
     pub devices: bool,
+    /// Show the score of the first pitched part.
+    pub score: bool,
     /// Overrides the preference for this run.
     pub dark: Option<bool>,
     pub lang: Option<Lang>,
@@ -117,6 +121,7 @@ pub struct App {
     arrange: Host,
     mixer: Host,
     roll: Host,
+    score: Host,
     pub(crate) tab: Tab,
     audio: Option<Audio>,
     pub(crate) audio_error: Option<String>,
@@ -162,6 +167,7 @@ impl std::fmt::Debug for App {
 fn model(project: Project, lang: Lang) -> Model {
     Model {
         project,
+        revision: 0,
         peaks: HashMap::new(),
         colors: Colors::new(Mode::Light),
         lang,
@@ -180,6 +186,7 @@ fn model(project: Project, lang: Lang) -> Model {
         roll_x: 0.0,
         roll_y: 60.0 * ROW,
         mixer_x: 0.0,
+        score_y: 0.0,
     }
 }
 
@@ -193,6 +200,7 @@ impl App {
             arrange: Host::new(Arrange::view(shared.clone())),
             mixer: Host::new(Mixer::view(shared.clone())),
             roll: Host::new(Roll::view(shared.clone())),
+            score: Host::new(ScoreView::view(shared.clone())),
             shared,
             tab: options.tab,
             audio: None,
@@ -241,20 +249,32 @@ impl App {
             };
         }
         app.sync();
-        if options.roll || options.devices {
+        if options.roll || options.devices || options.score {
             let first = app
                 .session
                 .project()
                 .tracks
                 .iter()
                 .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
-                .find(|(_, c)| matches!(&c.content, Content::Midi(m) if !m.notes.is_empty()))
+                .find(|&(t, c)| {
+                    let drums = app
+                        .session
+                        .project()
+                        .track(t)
+                        .and_then(|t| t.instrument.as_ref())
+                        .is_some_and(|i| i.kind == onda_project::InstrumentKind::Drums);
+                    !(options.score && drums)
+                        && matches!(&c.content, Content::Midi(m) if !m.notes.is_empty())
+                })
                 .map(|(t, c)| (t, c.id));
             if let Some((track, clip)) = first {
                 app.select(Some(track), Some(clip));
                 app.open_roll(clip);
                 if options.devices {
                     app.dock = Dock::Devices;
+                }
+                if options.score {
+                    app.dock = Dock::Score;
                 }
             }
         }
@@ -344,6 +364,7 @@ impl App {
                 m.roll = None;
             }
             m.project = project;
+            m.revision = revision;
         }
         self.shared.changed();
         self.load_engine();
@@ -883,6 +904,19 @@ impl App {
                     }
                 }
             }
+            Cmd::ExportScore => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(lang.tr("Export score"))
+                    .add_filter("MusicXML", &["musicxml", "xml"])
+                    .set_file_name(format!("{}.musicxml", self.project_name()))
+                    .save_file()
+                {
+                    let params = json!({ "path": path.to_string_lossy() });
+                    if self.execute("notation.export", &params).is_some() {
+                        self.info(lang.tr("Exported."));
+                    }
+                }
+            }
             Cmd::Loudness => {
                 if let Some(out) = self.execute("analyze.loudness", &json!({})) {
                     let value = |k: &str| {
@@ -1361,6 +1395,10 @@ impl App {
             drop(m);
             self.shared.changed();
         }
+    }
+
+    pub(crate) fn score_host(&mut self) -> &mut Host {
+        &mut self.score
     }
 
     pub(crate) fn hosts(&mut self) -> (&mut Host, &mut Host, &mut Host) {

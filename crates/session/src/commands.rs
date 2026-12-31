@@ -44,6 +44,7 @@ commands! {
     "media.import", "Import audio", "path, track?, at?";
     "midi.import", "Import MIDI file", "path, at?";
     "midi.export", "Export MIDI file", "path";
+    "notation.export", "Export score (MusicXML)", "path, track?, key? (-7 flats..7 sharps)";
     "edit.undo", "Undo", "";
     "edit.redo", "Redo", "";
     "track.add", "Add track", "kind (audio instrument bus), name?, instrument? (synth sampler drums fm)";
@@ -149,6 +150,7 @@ pub(crate) fn execute(
             crate::files::import_midi(session, path, p.opt_time("at")?.unwrap_or(0))
         }
         "midi.export" => crate::files::export_midi(session, Path::new(p.str("path")?)),
+        "notation.export" => crate::notation::export(session, &p),
         "edit.undo" => Ok(json!({ "undone": session.step_back()? })),
         "edit.redo" => Ok(json!({ "redone": session.step_forward()? })),
         "analyze.loudness" => loudness(session),

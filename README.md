@@ -15,6 +15,9 @@ engine. In early development; there is no release yet.
 - **Audio editing:** import WAV, AIFF and FLAC; move, trim, split, duplicate, fades, clip gain,
   reverse, normalise, time-stretch and pitch shift. Nothing rewrites the source file.
 - **MIDI:** a piano roll (notes, lengths, velocity), quantise, MIDI file import and export.
+- **Notation:** every instrument track as a score, engraved by Onda (clefs, key, rests, ties, beams,
+  triplets, drum notation), and export to MusicXML for score editors. Notes are written to a
+  sixteenth or eighth-triplet grid; the score is edited through the piano roll.
 - **Sound:** Onda's synthesiser, FM synthesiser, sampler and drum kit; utility, equaliser,
   compressor, limiter, gate, delay, reverb, saturator, chorus, phaser, auto filter, tremolo and bit
   crusher, edited with knobs in a device rack, with plug-in latency compensated between tracks.
@@ -31,10 +34,10 @@ The app speaks English and Spanish, in light and dark, with Nodalia Design.
 
 ## What does not work yet
 
-No third-party plug-ins (VST3, CLAP, AU, LV2), no notation, no video, no scripting or AI assistant,
+No third-party plug-ins (VST3, CLAP, AU, LV2), no video, no scripting or AI assistant,
 no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
-master's automation can only be written from the command line. Surround has not been heard on
-surround hardware.
+master's automation can only be written from the command line. A score cannot be edited on the page,
+printed or given dynamics, lyrics or voices. Surround has not been heard on surround hardware.
 Recording and playback have not been tried on real hardware yet. See [docs/gaps.md](docs/gaps.md) and
 [ROADMAP.md](ROADMAP.md).
 

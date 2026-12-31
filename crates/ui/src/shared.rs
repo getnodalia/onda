@@ -79,6 +79,8 @@ pub(crate) enum Action {
 #[derive(Debug)]
 pub(crate) struct Model {
     pub project: Project,
+    /// The revision `project` was copied at.
+    pub revision: u64,
     pub peaks: HashMap<Id, Rc<Peaks>>,
     pub colors: Colors,
     pub lang: Lang,
@@ -102,6 +104,8 @@ pub(crate) struct Model {
     pub roll_x: f64,
     pub roll_y: f32,
     pub mixer_x: f32,
+    /// How far the score is scrolled down.
+    pub score_y: f32,
 }
 
 /// The level of a track: what the meters show now, and the highest peak of the last moments.

@@ -16,5 +16,6 @@ onda-dsp.workspace = true
 onda-media.workspace = true
 onda-project.workspace = true
 onda-engine.workspace = true
+onda-notation.workspace = true
 serde.workspace = true
 serde_json.workspace = true

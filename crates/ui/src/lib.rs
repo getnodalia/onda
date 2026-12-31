@@ -31,6 +31,7 @@ mod mixer;
 mod overlays;
 mod prefs;
 mod roll;
+mod score;
 mod shared;
 mod surround;
 mod theme;

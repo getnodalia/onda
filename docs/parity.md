@@ -46,7 +46,7 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | A3 | MIDI input and controllers | planned | | 0 | |
 | T1 | Time-stretch and pitch shift | experimental | UI, `clip.stretch`, `clip.pitch` | 1 (`stretching_keeps_pitch_and_level`) | makes a new copy of the audio; no warp markers; quality not compared |
 | G1 | Third-party plug-ins (CLAP, LV2, VST3, AU) | planned | | 0 | |
-| N1 | Notation | planned | | 0 | |
+| N1 | Notation: score view and MusicXML export | experimental | UI (Score tab), `notation.export` | 2 (`notation` and `session` tests; MusicXML checked by hand against the W3C 4.0 schema and music21) | read only; one voice per staff; no printing, dynamics, articulations or lyrics; not compared with another editor's engraving |
 | V1 | Video in sync with the arrangement | planned | | 0 | |
 | AI1 | Scripting and AI assistance | planned | `onda-cli` commands only | 0 | no script language, MCP server or assistant |
 | S1 | Session view (clip launching) | planned | | 0 | |
@@ -59,3 +59,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-30 | 2 | New interface (islands, browser, device rack with knobs, arrange tools, multi-selection, clipboard, volume automation editing); five effects, FM synthesiser, metronome, stems, time-stretch and pitch shift. |
 | 2026-12-31 | 3 | Surround and immersive mixing up to 9.1.6 (U1, U2); rows for notation, video and AI scripting. |
 | 2026-12-31 | 4 | Automation of every track control, instrument settings included, with curves (P5). |
+| 2026-12-31 | 5 | Score view and MusicXML export (N1). |

@@ -2460,6 +2460,13 @@ name = "onda-media"
 version = "0.1.0-dev"
 
 [[package]]
+name = "onda-notation"
+version = "0.1.0-dev"
+dependencies = [
+ "onda-time",
+]
+
+[[package]]
 name = "onda-project"
 version = "0.1.0-dev"
 dependencies = [
@@ -2475,6 +2482,7 @@ dependencies = [
  "onda-dsp",
  "onda-engine",
  "onda-media",
+ "onda-notation",
  "onda-project",
  "onda-time",
  "serde",
@@ -2501,6 +2509,7 @@ dependencies = [
  "onda-engine",
  "onda-io",
  "onda-media",
+ "onda-notation",
  "onda-project",
  "onda-session",
  "onda-time",
