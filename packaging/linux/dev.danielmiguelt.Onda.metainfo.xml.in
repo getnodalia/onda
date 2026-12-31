@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres). Template: package.sh substitutes @VERSION@ and @DATE@
+     from Cargo.toml and the build date. -->
+<component type="desktop-application">
+  <id>dev.danielmiguelt.Onda</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Onda</name>
+  <summary>Record, edit, sequence and mix audio and MIDI</summary>
+  <summary xml:lang="es">Graba, edita, secuencia y mezcla audio y MIDI</summary>
+  <developer id="com.getnodalia">
+    <name>Nodalia</name>
+  </developer>
+  <description>
+    <p>
+      Onda is Nodalia's audio workstation, with its own audio engine: audio, instrument and bus
+      tracks, automation, a piano roll, a score, built-in instruments and effects, CLAP plug-ins and
+      surround mixing up to 9.1.6.
+    </p>
+    <p>
+      It is in early development: it has not yet been tried with every sound card, and much of what
+      established workstations do is still missing.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.danielmiguelt.Onda.desktop</launchable>
+  <icon type="stock">dev.danielmiguelt.Onda</icon>
+  <url type="homepage">https://getnodalia.com/onda</url>
+  <url type="bugtracker">https://github.com/getnodalia/onda/issues</url>
+  <url type="help">https://github.com/getnodalia/onda</url>
+  <url type="contact">https://github.com/getnodalia/onda/issues</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <keywords>
+    <keyword>audio</keyword>
+    <keyword>music</keyword>
+    <keyword>daw</keyword>
+    <keyword>midi</keyword>
+    <keyword>mixing</keyword>
+  </keywords>
+  <branding>
+    <color type="primary" scheme_preference="light">#a8eef3</color>
+    <color type="primary" scheme_preference="dark">#0b5a61</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">900</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <provides>
+    <binary>onda</binary>
+    <binary>onda-cli</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

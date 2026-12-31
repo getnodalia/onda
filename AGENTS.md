@@ -95,7 +95,8 @@ has no Contributors or Models tabs. Onda's accent is `Accent::Onda` and its icon
 There are no releases yet and none is cut until the owner asks. When that happens, releases follow
 Foundation's [release standard](https://github.com/getnodalia/foundation/blob/main/standards/release.md):
 a version bump with `docs/release-notes/vX.Y.Z.md`, tagged and published by CI. Nobody pushes a tag
-by hand.
+by hand. The packages are built by `packaging/<system>/` and `release-{linux,macos,windows}.yml`;
+a pull request that touches the Linux or Windows packaging builds and tries those packages.
 
 ## Pull requests
 

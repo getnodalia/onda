@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: packaging/macos/package.sh substitutes @VERSION@ (full, e.g. 0.2.0-rc.1),
+     @SHORT_VERSION@ (numeric X.Y.Z) and @BUILD_SHA@.
+     No document types: Onda does not answer the open-documents Apple event yet, so offering .ond
+     in Finder would open an empty project. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <!-- UI translations are embedded in Rust; declare them for AppKit's system dialogs (open and
+       save panels). Keep in sync with the interface languages (crates/ui). -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>es</string>
+  </array>
+  <key>CFBundleDisplayName</key>
+  <string>Onda</string>
+  <key>CFBundleName</key>
+  <string>Onda</string>
+  <key>CFBundleExecutable</key>
+  <string>Onda</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.danielmiguelt.Onda</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleSignature</key>
+  <string>????</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@SHORT_VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@SHORT_VERSION@</string>
+  <key>OndaVersion</key>
+  <string>@VERSION@</string>
+  <key>OndaBuildCommit</key>
+  <string>@BUILD_SHA@</string>
+  <key>CFBundleIconFile</key>
+  <string>Onda</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.music</string>
+  <!-- Must match MACOSX_DEPLOYMENT_TARGET in package.sh. -->
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSRequiresAquaSystemAppearance</key>
+  <false/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Onda records from your microphone or audio interface when you arm a track and record.</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © Nodalia and the Onda contributors. MIT OR Apache-2.0.</string>
+</dict>
+</plist>

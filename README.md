@@ -69,4 +69,8 @@ cargo run --release -p onda -- --demo
 On Debian or Ubuntu: `apt install libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev`
 to build, and `libxkbcommon-x11-0 libegl1` to run.
 
+The installers (AppImage, `.deb`, `.rpm` and tarball for Linux, DMG for macOS, MSI and portable zip
+for Windows) are made by the scripts in `packaging/` and the release workflows. None has been
+published yet.
+
 Licence: MIT OR Apache-2.0.

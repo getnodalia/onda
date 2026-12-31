@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Onda
+GenericName=Audio workstation
+GenericName[es]=Estación de audio
+Comment=Record, edit, sequence and mix
+Comment[es]=Graba, edita, secuencia y mezcla
+Exec=onda %f
+TryExec=onda
+Icon=dev.danielmiguelt.Onda
+Terminal=false
+StartupNotify=true
+StartupWMClass=dev.danielmiguelt.Onda
+Categories=AudioVideo;Audio;Midi;Sequencer;AudioVideoEditing;
+MimeType=application/x-onda;
+Keywords=audio;music;daw;record;mix;midi;sequencer;
+Keywords[es]=audio;música;grabar;mezclar;midi;secuenciador;

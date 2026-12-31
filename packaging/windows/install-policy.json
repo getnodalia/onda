@@ -1,0 +1,44 @@
+{
+  "id": "onda",
+  "name": "Onda",
+  "upgradeCode": "C7EA8151-CCAF-4398-A688-7AF01BEA7C81",
+  "sources": [
+    "onda.wxs",
+    "installer-ui.wxs"
+  ],
+  "icon": "assets/app-icon/onda.ico",
+  "localization": [],
+  "extensions": [],
+  "payloads": [
+    "onda.exe",
+    "onda-cli.exe",
+    "onda-plugin-host.exe"
+  ],
+  "registry": [
+    [
+      "-1",
+      "Software\\Classes\\Applications\\onda.exe",
+      "FriendlyAppName",
+      "Onda"
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\onda.exe\\shell\\open\\command",
+      "",
+      "\"[#OndaExe]\" \"%1\""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\onda.exe\\SupportedTypes",
+      ".ond",
+      ""
+    ],
+    [
+      "-1",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\onda.exe",
+      "",
+      "[#OndaExe]"
+    ]
+  ],
+  "mode": "dualScope"
+}
