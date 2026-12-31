@@ -32,4 +32,4 @@ Next, in this order:
 7. **Loop-based work:** a session view for launching clips.
 8. **Scripting, the rest:** loops and conditions in scripts, and tools that listen to the mix.
 
-No release is planned until the owner asks for one.
+Releases are cut when the owner asks. 0.1.0 is the first.

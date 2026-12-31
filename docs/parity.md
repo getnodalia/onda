@@ -1,7 +1,7 @@
 # Parity matrix
 
 ```text
-Matrix revision: 12 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
+Matrix revision: 12 · Reviewed: 2026-12-31 · App version at review: 0.1.0
 Method version: 1 (see Method) · Targets: Ableton Live, Logic Pro, Pro Tools, FL Studio, REAPER
 (reference behaviour from general product knowledge; their documentation not yet read)
 Platforms verified: Linux build and headless tests; no sound card, no macOS or Windows
