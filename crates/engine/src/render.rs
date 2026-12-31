@@ -44,8 +44,8 @@ pub fn render_with(
         };
         Engine::with_externals(project, media, externals)?
     };
-    if let Some((device, why)) = engine.missing().first() {
-        return Err(EngineError(format!("effect {device} cannot run: {why}")));
+    if let Some((_, why)) = engine.missing().first() {
+        return Err(EngineError(format!("a plug-in cannot run: {why}")));
     }
     engine.set_loop(None);
     let rate = u64::from(project.sample_rate);
@@ -55,8 +55,11 @@ pub fn render_with(
             let tail: u64 = engine
                 .strips
                 .iter()
-                .flat_map(|s| &s.slots)
-                .map(|s| s.effect.tail() as u64)
+                .map(|s| {
+                    let instrument = s.instrument.as_ref().map_or(0, crate::source::Source::tail);
+                    let effects: u64 = s.slots.iter().map(|s| s.effect.tail() as u64).sum();
+                    instrument as u64 + effects
+                })
                 .sum();
             // Half a second lets instruments release.
             project

@@ -185,9 +185,12 @@ pub enum InstrumentKind {
     Drums,
     /// Two-operator frequency modulation.
     Fm,
+    /// A CLAP plug-in, named by [`Instrument::plugin`].
+    Clap,
 }
 
 impl InstrumentKind {
+    /// Onda's own instruments.
     pub const ALL: [Self; 4] = [Self::Synth, Self::Sampler, Self::Drums, Self::Fm];
 
     pub fn id(self) -> &'static str {
@@ -196,6 +199,7 @@ impl InstrumentKind {
             Self::Sampler => "sampler",
             Self::Drums => "drums",
             Self::Fm => "fm",
+            Self::Clap => "clap",
         }
     }
 
@@ -213,6 +217,9 @@ pub struct Instrument {
     /// The sample a sampler plays.
     #[serde(default)]
     pub media: Option<Id>,
+    /// The plug-in of a [`InstrumentKind::Clap`] instrument, as [`CLAP_PREFIX`] and its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 /// What a device's kind starts with when it is a CLAP plug-in: `clap:` and the plug-in's id.

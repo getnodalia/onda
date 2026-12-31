@@ -911,6 +911,34 @@ struct FakePlugins {
 
 struct Multiply(f32);
 
+/// An instrument that holds its setting times the velocity of the key down.
+struct Level {
+    gain: f32,
+    velocity: f32,
+}
+
+impl onda_dsp::Effect for Level {
+    fn set(&mut self, _: usize, value: f32) {
+        self.gain = value;
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        left.iter_mut()
+            .chain(right.iter_mut())
+            .for_each(|x| *x = self.gain * self.velocity);
+    }
+
+    fn reset(&mut self) {
+        self.velocity = 0.0;
+    }
+}
+
+impl onda_engine::Player for Level {
+    fn note(&mut self, _: u8, velocity: u8) {
+        self.velocity = f32::from(velocity) / 127.0;
+    }
+}
+
 impl onda_dsp::Effect for Multiply {
     fn set(&mut self, _: usize, value: f32) {
         self.0 = value;
@@ -953,6 +981,17 @@ impl onda_engine::Externals for FakePlugins {
         Ok((0..groups)
             .map(|_| Box::new(Multiply(value)) as Box<dyn onda_dsp::Effect>)
             .collect())
+    }
+
+    fn play(
+        &mut self,
+        device: &onda_project::Device,
+        _sample_rate: u32,
+    ) -> Result<Box<dyn onda_engine::Player>, String> {
+        Ok(Box::new(Level {
+            gain: device.params.get("7").copied().unwrap_or(1.0),
+            velocity: 0.0,
+        }))
     }
 }
 
@@ -1065,4 +1104,91 @@ fn a_plugin_that_cannot_be_used_is_refused() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_plugin_instrument_plays_a_track_and_is_set_and_saved() {
+    let folder = Folder::new("plugin-instrument");
+    let mut s = with_fake_plugins();
+    run(&mut s, "file.new", json!({}));
+    let track = run(
+        &mut s,
+        "track.add",
+        json!({ "kind": "instrument", "instrument": "clap:test.synth" }),
+    )["track"]
+        .clone();
+    let clip = run(
+        &mut s,
+        "clip.add_midi",
+        json!({ "track": track, "at": 0, "length": 4 }),
+    )["clip"]
+        .clone();
+    run(
+        &mut s,
+        "note.add",
+        json!({ "clip": clip, "at": 0, "length": 2, "pitch": 60, "velocity": 127 }),
+    );
+    let loud = run(&mut s, "analyze.loudness", json!({}));
+    run(
+        &mut s,
+        "instrument.set",
+        json!({ "track": track, "param": "Gain", "value": 0.5 }),
+    );
+    let quiet = run(&mut s, "analyze.loudness", json!({}));
+    let fall =
+        loud["sample_peak_dbfs"].as_f64().unwrap() - quiet["sample_peak_dbfs"].as_f64().unwrap();
+    assert!((fall - 6.02).abs() < 0.05, "{fall}");
+
+    let targets = run(&mut s, "automation.targets", json!({ "track": track }));
+    let lane = targets
+        .as_array()
+        .or_else(|| targets["targets"].as_array())
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Gain")
+        .unwrap()
+        .clone();
+    run(
+        &mut s,
+        "automation.set",
+        json!({ "track": track, "target": lane["target"], "at": 0, "value": 0.25 }),
+    );
+    let automated = run(&mut s, "analyze.loudness", json!({}));
+    let fall = loud["sample_peak_dbfs"].as_f64().unwrap()
+        - automated["sample_peak_dbfs"].as_f64().unwrap();
+    assert!((fall - 12.04).abs() < 0.05, "{fall}");
+
+    // Saved, it opens with the same instrument; without the plug-in it says it cannot mix.
+    let path = folder.file("p.ond");
+    run(&mut s, "file.save", json!({ "path": path }));
+    let mut bare = Session::default();
+    run(&mut bare, "file.open", json!({ "path": path }));
+    let kept = bare
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.instrument.is_some());
+    let kept = kept.and_then(|t| t.instrument.as_ref()).unwrap();
+    assert_eq!(kept.plugin.as_deref(), Some("clap:test.synth"));
+    let refused = bare.execute("analyze.loudness", &json!({})).unwrap_err();
+    assert!(refused.0.contains("clap:test.synth"), "{refused}");
+
+    // An effect cannot play notes, and back to Onda's synth its settings and lanes go.
+    assert!(
+        s.execute(
+            "instrument.set",
+            &json!({ "track": track, "kind": "clap:test.gain" })
+        )
+        .is_err()
+    );
+    run(
+        &mut s,
+        "instrument.set",
+        json!({ "track": track, "kind": "synth" }),
+    );
+    let found = s.project().tracks.iter().find(|t| t.instrument.is_some());
+    let found = found.unwrap();
+    assert!(found.lanes.is_empty());
+    let instrument = found.instrument.as_ref().unwrap();
+    assert!(instrument.plugin.is_none() && instrument.params.is_empty());
 }

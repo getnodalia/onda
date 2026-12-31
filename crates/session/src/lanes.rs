@@ -3,10 +3,11 @@
 //! and `automation.targets` lists it.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use onda_dsp::{EffectKind, ParamInfo, ParamScale};
 use onda_engine::{Externals, instrument_params};
-use onda_project::{Device, Id, Project, SILENT_DB, Target, Track, TrackKind, limits};
+use onda_project::{Id, Project, SILENT_DB, Target, Track, TrackKind, limits};
 
 /// What a control belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +150,16 @@ fn all(track: &Track, surround: bool, plugins: Option<&dyn Externals>) -> Vec<La
         ));
     }
     if let Some(instrument) = &track.instrument {
+        if let Some(kind) = &instrument.plugin {
+            plugin(
+                kind,
+                &instrument.params,
+                Target::Instrument,
+                Owner::Instrument,
+                plugins,
+                &mut out,
+            );
+        }
         for info in instrument_params(instrument.kind) {
             out.push(parameter(
                 Target::Instrument(info.id.into()),
@@ -160,7 +171,15 @@ fn all(track: &Track, surround: bool, plugins: Option<&dyn Externals>) -> Vec<La
     }
     for device in &track.inserts {
         let Some(kind) = EffectKind::from_id(&device.kind) else {
-            plugin(device, plugins, &mut out);
+            let id = device.id;
+            plugin(
+                &device.kind,
+                &device.params,
+                |param| Target::Param { device: id, param },
+                Owner::Plugin(id),
+                plugins,
+                &mut out,
+            );
             continue;
         };
         for info in kind.params() {
@@ -178,18 +197,23 @@ fn all(track: &Track, surround: bool, plugins: Option<&dyn Externals>) -> Vec<La
     out
 }
 
-fn plugin(device: &Device, plugins: Option<&dyn Externals>, out: &mut Vec<LaneInfo>) {
-    let Some(found) = plugins.and_then(|p| p.describe(&device.kind)) else {
+/// The controls of a plug-in: an effect, or a track's instrument.
+fn plugin(
+    kind: &str,
+    values: &BTreeMap<String, f32>,
+    target: impl Fn(String) -> Target,
+    owner: Owner,
+    plugins: Option<&dyn Externals>,
+    out: &mut Vec<LaneInfo>,
+) {
+    let Some(found) = plugins.and_then(|p| p.describe(kind)) else {
         return;
     };
     for param in found.params {
-        let value = device.params.get(&param.id).copied();
+        let value = values.get(&param.id).copied();
         out.push(LaneInfo {
-            target: Target::Param {
-                device: device.id,
-                param: param.id.clone(),
-            },
-            owner: Owner::Plugin(device.id),
+            target: target(param.id.clone()),
+            owner,
             param: param.id.clone().into(),
             name: param.name.clone().into(),
             unit: "",

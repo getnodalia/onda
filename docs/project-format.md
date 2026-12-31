@@ -22,5 +22,7 @@ UTF-8 JSON, written whole and then renamed over the old file:
 - A device's `kind` is one of Onda's effects or `clap:<plug-in id>`, with its settings keyed by the
   plug-in's parameter numbers. No file path is stored: the plug-in is found among those installed, and
   a project whose plug-in is missing opens, keeps the device and will not export.
+- An instrument of kind `clap` names its plug-in in `plugin` (`clap:<plug-in id>`), with settings in
+  `params` keyed the same way. A missing one behaves as a missing effect.
 - Surround channels are in the order L R C LFE, rear surrounds, side surrounds, wides, then heights
   from front to back.

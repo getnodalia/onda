@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 
 use onda_clap::{Activation, Event, Instance, Library};
-use onda_plugins::protocol::{Change, Range, Reply, Request, TOKEN_VARIABLE};
+use onda_plugins::protocol::{Change, Note, Range, Reply, Request, TOKEN_VARIABLE};
 
 struct Running {
     plugin: Instance,
@@ -67,6 +67,7 @@ impl Running {
         &mut self,
         steady_time: u64,
         changes: &[Change],
+        notes: &[Note],
         left: Vec<f32>,
         right: Vec<f32>,
     ) -> Result<Reply, String> {
@@ -103,6 +104,22 @@ impl Running {
                 id: c.id,
                 value: c.value,
             })
+            .chain(notes.iter().map(|n| {
+                let velocity = f64::from(n.velocity) / 127.0;
+                if n.velocity == 0 {
+                    Event::NoteOff {
+                        time: n.time,
+                        key: n.key,
+                        velocity,
+                    }
+                } else {
+                    Event::NoteOn {
+                        time: n.time,
+                        key: n.key,
+                        velocity,
+                    }
+                }
+            }))
             .collect();
         self.plugin
             .process(
@@ -175,12 +192,13 @@ pub fn run(port: u16) -> Result<(), String> {
             Request::Process {
                 steady_time,
                 changes,
+                notes,
                 left,
                 right,
             } => running
                 .as_mut()
                 .ok_or_else(|| "nothing is loaded".to_owned())
-                .and_then(|r| r.process(steady_time, &changes, left, right)),
+                .and_then(|r| r.process(steady_time, &changes, &notes, left, right)),
             Request::Reset => running
                 .as_mut()
                 .ok_or_else(|| "nothing is loaded".to_owned())

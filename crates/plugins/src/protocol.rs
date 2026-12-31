@@ -26,6 +26,14 @@ pub struct Change {
     pub value: f64,
 }
 
+/// A key going down `time` samples into a block, or up when `velocity` is 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    pub time: u32,
+    pub key: u8,
+    pub velocity: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Range {
     pub id: u32,
@@ -47,6 +55,7 @@ pub enum Request {
     Process {
         steady_time: u64,
         changes: Vec<Change>,
+        notes: Vec<Note>,
         left: Vec<f32>,
         right: Vec<f32>,
     },
@@ -113,6 +122,15 @@ impl Body {
             self.u32(c.time);
             self.u32(c.id);
             self.f64(c.value);
+        }
+        Ok(())
+    }
+
+    fn notes(&mut self, notes: &[Note]) -> io::Result<()> {
+        self.count(notes.len(), MAX_EVENTS)?;
+        for n in notes {
+            self.u32(n.time);
+            self.0.extend_from_slice(&[n.key, n.velocity]);
         }
         Ok(())
     }
@@ -198,6 +216,21 @@ impl Cursor<'_> {
         }
         Ok(out)
     }
+
+    fn notes(&mut self) -> io::Result<Vec<Note>> {
+        let n = self.count(MAX_EVENTS)?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let time = self.u32()?;
+            let [key, velocity] = self.array()?;
+            out.push(Note {
+                time,
+                key: key.min(127),
+                velocity: velocity.min(127),
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// The next frame: its kind and body.
@@ -236,11 +269,13 @@ impl Request {
             Self::Process {
                 steady_time,
                 changes,
+                notes,
                 left,
                 right,
             } => {
                 body.u64(*steady_time);
                 body.changes(changes)?;
+                body.notes(notes)?;
                 body.samples(left, right)?;
                 2
             }
@@ -263,10 +298,12 @@ impl Request {
             2 => {
                 let steady_time = c.u64()?;
                 let changes = c.changes()?;
+                let notes = c.notes()?;
                 let (left, right) = c.samples()?;
                 Self::Process {
                     steady_time,
                     changes,
+                    notes,
                     left,
                     right,
                 }
@@ -360,6 +397,11 @@ mod tests {
             Request::Process {
                 steady_time: 9,
                 changes: vec![change],
+                notes: vec![Note {
+                    time: 1,
+                    key: 60,
+                    velocity: 100,
+                }],
                 left: vec![0.25, -1.0],
                 right: vec![0.5, 1.0],
             },

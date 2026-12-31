@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 
 use onda_time::MAX_TICK;
 
-use crate::{Content, Id, Output, Project, Target, Track, TrackKind, is_external};
+use crate::{Content, Id, InstrumentKind, Output, Project, Target, Track, TrackKind, is_external};
 
 pub mod limits {
     pub const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -201,6 +201,20 @@ impl Project {
                 || format!("{}: only instrument tracks have an instrument", track.name),
             )?;
             if let Some(instrument) = &track.instrument {
+                let named = instrument
+                    .plugin
+                    .as_ref()
+                    .is_some_and(|kind| is_external(kind) && kind.len() <= limits::MAX_PLUGIN_KIND);
+                check(
+                    (instrument.kind == InstrumentKind::Clap) == named
+                        && (instrument.plugin.is_none() || named),
+                    || format!("{}: the plug-in instrument is not named right", track.name),
+                )?;
+                check(
+                    instrument.params.len() <= limits::MAX_PLUGIN_PARAMS
+                        && instrument.params.keys().all(|k| k.len() <= 64),
+                    || "an instrument has too many settings".into(),
+                )?;
                 finite_params(instrument.params.values())?;
                 if let Some(id) = instrument.media {
                     check(media.contains_key(&id), || "missing sampler media".into())?;

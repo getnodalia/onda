@@ -113,6 +113,8 @@ pub struct Ports {
     /// Channels of each audio output port.
     pub outputs: Vec<u32>,
     pub note_inputs: u32,
+    /// The first note port takes raw MIDI only, not CLAP's own note events.
+    pub midi_only: bool,
 }
 
 impl Ports {
@@ -152,11 +154,12 @@ impl Event {
 
 enum Raw {
     Note(clap_event_note),
+    Midi(clap_event_midi),
     Param(clap_event_param_value),
 }
 
 impl Raw {
-    fn new(event: &Event) -> Self {
+    fn new(event: &Event, midi: bool) -> Self {
         let header = |size: usize, time, event_type| clap_event_header {
             size: size as u32,
             time,
@@ -165,6 +168,20 @@ impl Raw {
             flags: 0,
         };
         let note = |time, event_type, key: u8, velocity: f64| {
+            if midi {
+                let status = if event_type == CLAP_EVENT_NOTE_ON {
+                    0x90
+                } else {
+                    0x80
+                };
+                let loud = (velocity.clamp(0.0, 1.0) * 127.0).round() as u8;
+                return Self::Midi(clap_event_midi {
+                    header: header(size_of::<clap_event_midi>(), time, CLAP_EVENT_MIDI),
+                    port_index: 0,
+                    // A note on of velocity zero would mean off.
+                    data: [status, key.min(127), loud.max(u8::from(status == 0x90))],
+                });
+            }
             Self::Note(clap_event_note {
                 header: header(size_of::<clap_event_note>(), time, event_type),
                 note_id: -1,
@@ -205,6 +222,7 @@ impl Raw {
     fn header(&self) -> *const clap_event_header {
         match self {
             Self::Note(e) => std::ptr::from_ref(e).cast(),
+            Self::Midi(e) => std::ptr::from_ref(e).cast(),
             Self::Param(e) => std::ptr::from_ref(e).cast(),
         }
     }
@@ -439,9 +457,23 @@ impl Instance {
         }
         // SAFETY: the id and the struct belong together.
         let notes = unsafe { self.extension::<clap_plugin_note_ports>(CLAP_EXT_NOTE_PORTS) };
-        if let Some(count) = notes.and_then(|n| n.count) {
+        if let Some(notes) = notes
+            && let Some(count) = notes.count
+        {
             // SAFETY: a main-thread call on a live plug-in.
             ports.note_inputs = unsafe { count(self.plugin, true) }.min(MAX_PORTS);
+            if ports.note_inputs > 0
+                && let Some(get) = notes.get
+            {
+                // SAFETY: the struct is plain data, valid when zeroed.
+                let mut info: clap_note_port_info = unsafe { std::mem::zeroed() };
+                // SAFETY: port 0 exists and `info` is writable.
+                if unsafe { get(self.plugin, 0, true, &raw mut info) } {
+                    let dialects = info.supported_dialects;
+                    ports.midi_only = dialects & CLAP_NOTE_DIALECT_CLAP == 0
+                        && dialects & CLAP_NOTE_DIALECT_MIDI != 0;
+                }
+            }
         }
         Ok(ports)
     }
@@ -662,7 +694,8 @@ impl Instance {
             .filter(|e| (e.time() as usize) < frames)
             .collect();
         order.sort_by_key(|e| e.time());
-        let mut raw: Vec<Raw> = order.into_iter().map(Raw::new).collect();
+        let midi = self.ports.midi_only;
+        let mut raw: Vec<Raw> = order.into_iter().map(|e| Raw::new(e, midi)).collect();
         let in_events = clap_input_events {
             ctx: (&raw mut raw).cast(),
             size: Some(events_size),

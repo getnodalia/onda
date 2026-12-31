@@ -5,12 +5,11 @@ use onda_engine::Externals;
 use onda_project::{Id, Project, SILENT_DB, Target, Track};
 use onda_session::{LaneInfo, Owner, lane, lanes};
 
-use crate::browser::instrument_name;
 use crate::i18n::Lang;
 use crate::inspector::param_name;
 use crate::knob;
 use crate::mixer::kind_name;
-use crate::plugins::device_name;
+use crate::plugins::{device_name, instrument_label};
 use crate::shared::Shared;
 
 /// The control a track's lane shows when `target` was chosen: its volume if that one is gone.
@@ -64,7 +63,7 @@ pub(crate) fn label(
             let instrument = track
                 .instrument
                 .as_ref()
-                .map_or("", |i| instrument_name(lang, i.kind));
+                .map_or_else(String::new, |i| instrument_label(lang, plugins, i));
             format!("{instrument} · {name}")
         }
         Owner::Track => name.to_owned(),
