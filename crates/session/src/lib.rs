@@ -8,6 +8,7 @@
 mod commands;
 mod demo;
 mod files;
+mod lanes;
 mod params;
 mod process;
 
@@ -21,8 +22,9 @@ use onda_media::AudioData;
 use onda_project::{Id, MediaRef, Project};
 use serde_json::Value;
 
-pub use commands::{COMMANDS, CommandInfo};
+pub use commands::{COMMANDS, CommandInfo, target_text};
 pub use files::{autosave_path, newer_autosave};
+pub use lanes::{LaneInfo, Owner, lane, lanes};
 
 /// Undo steps kept.
 const HISTORY: usize = 200;

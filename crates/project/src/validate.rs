@@ -316,15 +316,19 @@ fn validate_lanes(track: &Track) -> Result<(), Invalid> {
                     "automation of a missing device".into()
                 })?
             }
+            Target::Instrument(param) => {
+                check(param.len() <= 64 && track.instrument.is_some(), || {
+                    "automation of a missing instrument".into()
+                })?
+            }
         }
         check(lane.points.len() <= limits::MAX_POINTS_PER_LANE, || {
             "too many automation points".into()
         })?;
         check(
-            lane.points
-                .iter()
-                .all(|p| p.value.is_finite() && p.at <= MAX_TICK)
-                && lane.points.windows(2).all(|w| w[0].at <= w[1].at),
+            lane.points.iter().all(|p| {
+                p.value.is_finite() && (-1.0..=1.0).contains(&p.curve) && p.at <= MAX_TICK
+            }) && lane.points.windows(2).all(|w| w[0].at <= w[1].at),
             || "automation points are out of order or out of range".into(),
         )?;
     }
@@ -379,11 +383,13 @@ mod tests {
                     at: 0,
                     value: -6.0,
                     hold: false,
+                    curve: 0.0,
                 },
                 Point {
                     at: 100,
                     value: 0.0,
                     hold: false,
+                    curve: 0.0,
                 },
             ],
         });

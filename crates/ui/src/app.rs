@@ -2,7 +2,7 @@
 //! The window: it owns the session and the audio devices, turns widgets' actions into commands
 //! and keeps the engine in step with the project.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -170,7 +170,7 @@ fn model(project: Project, lang: Lang) -> Model {
         selected: Vec::new(),
         tool: Tool::Pointer,
         snap: Snap::Auto,
-        automation: HashSet::new(),
+        automation: HashMap::new(),
         roll: None,
         note: None,
         zoom: 28.0,
@@ -336,7 +336,7 @@ impl App {
             }
             m.selected.retain(|&id| project.clip(id).is_some());
             m.automation
-                .retain(|&id| id == project.master.id || project.track(id).is_some());
+                .retain(|&id, _| id == project.master.id || project.track(id).is_some());
             if m.clip.is_some_and(|id| project.clip(id).is_none()) {
                 m.clip = m.selected.first().copied();
             }

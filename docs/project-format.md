@@ -16,5 +16,8 @@ UTF-8 JSON, written whole and then renamed over the old file:
   `"7.1.4"`, `"7.1.6"`, `"9.1.4"`, `"9.1.6"`) and each track's `surround` holds `front` (-1 back,
   1 front), `height`, `width` and `lfe_db` (-96 and below is off). Both came with version 2 and
   default when absent, so version 1 projects open as stereo.
+- Each track's `lanes` are its automation: a `target` (`volume`, `pan`, the surround settings, a
+  `send` to a bus, a `param` of a device or an `instrument` setting) and `points` with `at` (ticks),
+  `value`, `hold` and `curve` (-1 to 1, how the slide to the next point bends; absent is straight).
 - Surround channels are in the order L R C LFE, rear surrounds, side surrounds, wides, then heights
   from front to back.

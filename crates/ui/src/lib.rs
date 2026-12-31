@@ -16,6 +16,7 @@
 
 mod app;
 mod arrange;
+mod automation;
 mod browser;
 mod chrome;
 mod commands;

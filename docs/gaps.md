@@ -7,7 +7,7 @@ Pick from the top. Each closed gap updates its row in [parity.md](parity.md).
 | 1 | Playback and recording never tried on a real sound card | device code may fail on real systems |
 | 2 | A take is held in memory until stop | a crash while recording loses the take |
 | 3 | No recording latency compensation; no device or buffer choice | overdubs land late |
-| 4 | Automation edits only track volume, in straight lines | filter or effect moves cannot be written |
+| 4 | No master lane in the interface, no recording of knob moves | a fade-out of the whole mix needs `onda-cli` |
 | 5 | No crossfades, takes or comping | overdubs need manual editing |
 | 6 | Time-stretch rewrites the audio; no warp markers | loops do not follow the tempo |
 | 7 | No third-party plug-ins | only the built-in instruments and effects |

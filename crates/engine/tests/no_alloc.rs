@@ -89,11 +89,13 @@ fn everything() -> Builder {
                 at: 0,
                 value: values[0],
                 hold: false,
+                curve: 0.0,
             },
             Point {
                 at: PPQ,
                 value: values[1],
                 hold: false,
+                curve: 0.0,
             },
         ]
     };
@@ -125,11 +127,13 @@ fn surround_processing_never_allocates() {
                     at: 0,
                     value: 1.0,
                     hold: false,
+                    curve: 0.0,
                 },
                 Point {
                     at: PPQ,
                     value: -1.0,
                     hold: false,
+                    curve: 0.0,
                 },
             ],
         });

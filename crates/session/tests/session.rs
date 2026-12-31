@@ -692,3 +692,48 @@ fn a_version_one_project_opens_as_stereo() {
     assert_eq!(reopened.project().layout, onda_project::Layout::Stereo);
     assert_eq!(content(&reopened).tracks, content(&s).tracks);
 }
+
+#[test]
+fn any_control_of_a_track_can_be_automated_and_nothing_else() {
+    let mut s = demo();
+    let track = s
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.instrument.is_some())
+        .unwrap()
+        .id;
+    let targets = run(&mut s, "automation.targets", json!({ "track": track }));
+    let names: Vec<&str> = targets
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["target"].as_str())
+        .collect();
+    assert!(names.contains(&"volume") && names.iter().any(|n| n.starts_with("instrument:")));
+    // Every listed control takes a point, however wild the value, and keeps it in range.
+    for t in targets.as_array().unwrap() {
+        let target = &t["target"];
+        for value in [-1e30, 1e30] {
+            let set =
+                json!({ "track": track, "target": target, "at": 1, "value": value, "curve": 9 });
+            run(&mut s, "automation.set", set);
+        }
+    }
+    s.project().validate().unwrap();
+    for target in [
+        "instrument:nothing",
+        "param:999999:gain_db",
+        "send:999999",
+        "pitch",
+    ] {
+        let before = content(&s);
+        let set = json!({ "track": track, "target": target, "at": 0, "value": 0 });
+        assert!(s.execute("automation.set", &set).is_err(), "{target}");
+        assert_eq!(content(&s), before);
+    }
+    assert!(
+        s.execute("automation.targets", &json!({ "track": 999_999 }))
+            .is_err()
+    );
+}

@@ -1,7 +1,7 @@
 # Parity matrix
 
 ```text
-Matrix revision: 3 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
+Matrix revision: 4 · Reviewed: 2026-12-31 · App version at review: 0.1.0-dev
 Method version: 1 (see Method) · Targets: Ableton Live, Logic Pro, Pro Tools, FL Studio, REAPER
 (reference behaviour from general product knowledge; their documentation not yet read)
 Platforms verified: Linux build and headless tests; no sound card, no macOS or Windows
@@ -26,7 +26,7 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | P3 | Clip editing (move, trim, split, duplicate, fades, gain, reverse, mute) | functional | UI, `clip.*` | 1 (`splitting_audio_changes_nothing_you_hear`, `trimming_and_extending_back_restores_the_clip`); clicks tried by hand under Xvfb | no crossfades or comping |
 | P9 | Arrange tools (pointer, pencil, knife, eraser, mute), multi-selection, copy, cut and paste, snap | experimental | UI | 0; tried by hand under Xvfb | no automated UI test |
 | P4 | Piano roll and quantise | functional | UI, `note.*`, `midi.quantize` | 1 | |
-| P5 | Automation | experimental | UI (volume), `automation.*` | 1 (`automation_moves_the_fader`, `automation_moves_a_track_from_front_to_back`); point editing tried by hand | the interface edits only volume; no curves |
+| P5 | Automation of any track control, with curves | functional | UI, `automation.*` | 1 (`automation_moves_the_fader`, `a_curved_slide_bends_between_its_points`, `instrument_settings_follow_their_lane`, `any_control_of_a_track_can_be_automated_and_nothing_else`); drawing and bending tried by hand under Xvfb | one lane shown per track; master only from commands; no recording of knob moves; applied once per audio block |
 | P6 | Tempo and signature changes, markers, loop | functional | UI (tempo, loop), `tempo.*`, `marker.*` | 1 (`tempo_changes_accumulate_without_drift`, `the_loop_repeats_the_region_while_playing`) | changes along the song are command line only |
 | P7 | Undo and redo | functional | UI, `edit.*` | 1 (`every_edit_can_be_undone_and_redone`) | 200 steps |
 | P8 | Save, autosave and recovery | functional | UI, `file.*` | 1 (`a_broken_project_is_reported_and_its_autosave_recovers_it`, `work_never_saved_is_recovered_without_taking_a_file_and_can_be_given_up`) | one autosave for unsaved projects |
@@ -58,3 +58,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-30 | 1 | First matrix, with the first version of the app. Tests: `cargo xtask ci`. |
 | 2026-12-30 | 2 | New interface (islands, browser, device rack with knobs, arrange tools, multi-selection, clipboard, volume automation editing); five effects, FM synthesiser, metronome, stems, time-stretch and pitch shift. |
 | 2026-12-31 | 3 | Surround and immersive mixing up to 9.1.6 (U1, U2); rows for notation, video and AI scripting. |
+| 2026-12-31 | 4 | Automation of every track control, instrument settings included, with curves (P5). |

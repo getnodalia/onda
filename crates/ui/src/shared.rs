@@ -3,12 +3,12 @@
 //! [`Action`]s that the window applies through the session's commands.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use nodui_kit_core::reactive::Signal;
 use onda_media::AudioData;
-use onda_project::{Id, MAX_OUTPUTS, Project};
+use onda_project::{Id, MAX_OUTPUTS, Project, Target};
 use onda_time::{PPQ, Tick};
 use serde_json::Value;
 
@@ -88,8 +88,8 @@ pub(crate) struct Model {
     pub selected: Vec<Id>,
     pub tool: Tool,
     pub snap: Snap,
-    /// Tracks that show their volume automation for editing.
-    pub automation: HashSet<Id>,
+    /// Tracks that show an automation lane for editing, and of which control.
+    pub automation: HashMap<Id, Target>,
     /// The clip open in the piano roll.
     pub roll: Option<Id>,
     /// The note selected in the piano roll, by start and pitch.

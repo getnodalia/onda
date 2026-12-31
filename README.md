@@ -6,9 +6,12 @@ engine. In early development; there is no release yet.
 ## What works today
 
 - **Tracks:** audio, instrument and bus tracks, sends (pre or post fader), buses feeding buses, solo,
-  mute, volume and pan, automation, markers and a loop.
+  mute, volume and pan, markers and a loop.
+- **Automation:** every control of a track (volume, pan, surround position, sends, instrument and
+  effect settings) has a lane: pick it in the inspector, draw points, and Alt and drag a slide to
+  bend it. Frequencies and times slide by ratio.
 - **Arranging:** pointer, pencil, knife, eraser and mute tools; multiple selection, copy and paste,
-  grid snapping, volume automation drawn on the track.
+  grid snapping.
 - **Audio editing:** import WAV, AIFF and FLAC; move, trim, split, duplicate, fades, clip gain,
   reverse, normalise, time-stretch and pitch shift. Nothing rewrites the source file.
 - **MIDI:** a piano roll (notes, lengths, velocity), quantise, MIDI file import and export.
@@ -29,8 +32,9 @@ The app speaks English and Spanish, in light and dark, with Nodalia Design.
 ## What does not work yet
 
 No third-party plug-ins (VST3, CLAP, AU, LV2), no notation, no video, no scripting or AI assistant,
-no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and only
-volume can be automated in the interface. Surround has not been heard on surround hardware.
+no warping to the tempo, no MIDI keyboard input, no latency compensation for recording, and the
+master's automation can only be written from the command line. Surround has not been heard on
+surround hardware.
 Recording and playback have not been tried on real hardware yet. See [docs/gaps.md](docs/gaps.md) and
 [ROADMAP.md](ROADMAP.md).
 

@@ -15,7 +15,7 @@ use onda_time::{PPQ, Tick, TimeSignature, clamp_milli_bpm};
 use serde_json::{Value, json};
 
 use crate::params::{Params, to_beats};
-use crate::{CommandError, Session, demo, err};
+use crate::{CommandError, Owner, Session, demo, err, lane, lanes};
 
 /// What a command is and takes.
 #[derive(Clone, Copy, Debug)]
@@ -73,8 +73,9 @@ commands! {
     "note.set", "Change note", "clip, at, pitch, new_at?, new_pitch?, length?, velocity?";
     "midi.quantize", "Quantize notes", "clip, grid, strength? (0..1)";
     "midi.transpose", "Transpose notes", "clip, semitones";
-    "automation.set", "Set automation point", "track, target (volume pan front height width lfe send:ID param:DEVICE:NAME), at, value, hold?";
+    "automation.set", "Set automation point", "track, target (volume pan front height width lfe send:ID param:DEVICE:NAME instrument:NAME), at, value, hold?, curve? (-1..1)";
     "automation.remove", "Remove automation", "track, target, at?";
+    "automation.targets", "List what can be automated", "track";
     "tempo.set", "Set tempo", "bpm, at?";
     "tempo.signature", "Set time signature", "beats, unit";
     "marker.add", "Add marker", "at, name?";
@@ -151,6 +152,7 @@ pub(crate) fn execute(
         "edit.undo" => Ok(json!({ "undone": session.step_back()? })),
         "edit.redo" => Ok(json!({ "redone": session.step_forward()? })),
         "analyze.loudness" => loudness(session),
+        "automation.targets" => targets(session.project(), p.id("track")?),
         "project.info" => Ok(info_json(session)),
         _ => session.edit(label, |project| edit(project, id, &p)),
     }
@@ -221,6 +223,7 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
         (Some("height"), None, None) => Ok(Target::Height),
         (Some("width"), None, None) => Ok(Target::Width),
         (Some("lfe"), None, None) => Ok(Target::Lfe),
+        (Some("instrument"), Some(name), None) => Ok(Target::Instrument(name.into())),
         (Some("send"), Some(id), None) => id
             .parse()
             .map(Target::Send)
@@ -233,9 +236,49 @@ fn parse_target(text: &str) -> Result<Target, CommandError> {
             Err(_) => err("param:DEVICE:NAME needs an effect id"),
         },
         _ => err(
-            "the target is volume, pan, front, height, width, lfe, send:ID or param:DEVICE:NAME",
+            "the target is volume, pan, front, height, width, lfe, send:ID, param:DEVICE:NAME \
+             or instrument:NAME",
         ),
     }
+}
+
+/// How `automation.set` writes a target.
+pub fn target_text(target: &Target) -> String {
+    match target {
+        Target::Volume => "volume".into(),
+        Target::Pan => "pan".into(),
+        Target::Front => "front".into(),
+        Target::Height => "height".into(),
+        Target::Width => "width".into(),
+        Target::Lfe => "lfe".into(),
+        Target::Send(bus) => format!("send:{bus}"),
+        Target::Param { device, param } => format!("param:{device}:{param}"),
+        Target::Instrument(param) => format!("instrument:{param}"),
+    }
+}
+
+fn targets(project: &Project, track: Id) -> Result<Value, CommandError> {
+    let found = lanes(project, track);
+    if found.is_empty() {
+        return err(format!("there is no track {track}"));
+    }
+    Ok(found
+        .iter()
+        .map(|l| {
+            json!({
+                "target": target_text(&l.target),
+                "name": l.name,
+                "unit": l.unit,
+                "min": l.min,
+                "max": l.max,
+                "value": l.value,
+                "effect": match l.owner {
+                    Owner::Effect(_, kind) => Some(kind.id()),
+                    _ => None,
+                },
+            })
+        })
+        .collect())
 }
 
 /// Delete the clip and return it with its track's id.
@@ -888,6 +931,13 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             let at = p.time("at")?;
             let value = p.number("value")? as f32;
             let hold = p.opt_bool("hold")?.unwrap_or(false);
+            let curve = p.opt_number("curve")?.unwrap_or(0.0) as f32;
+            let id = track_of(project, p)?.id;
+            let Some(info) = lane(project, id, &target) else {
+                return err("that track has no such control");
+            };
+            let value = info.accept(value);
+            let curve = curve.clamp(-1.0, 1.0);
             let track = track_of(project, p)?;
             let index = match track.lanes.iter().position(|l| l.target == target) {
                 Some(i) => i,
@@ -902,7 +952,15 @@ fn edit(project: &mut Project, id: &str, p: &Params) -> Result<Value, CommandErr
             if let Some(lane) = track.lanes.get_mut(index) {
                 lane.points.retain(|pt| pt.at != at);
                 let i = lane.points.partition_point(|pt| pt.at < at);
-                lane.points.insert(i, Point { at, value, hold });
+                lane.points.insert(
+                    i,
+                    Point {
+                        at,
+                        value,
+                        hold,
+                        curve,
+                    },
+                );
             }
             Ok(json!({}))
         }
