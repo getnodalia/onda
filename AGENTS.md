@@ -87,7 +87,8 @@ temporary folders for a clean profile.
 NDL here. NDL window controls are drawn on Linux only, unless the person picks the system's title
 bar; macOS and Windows keep theirs. The hamburger menu holds Preferences, Keyboard shortcuts and
 About; the light and dark choice lives in Preferences; on Linux the menu is exported over D-Bus. About
-has no Contributors or Models tabs. Onda has no accent colour or icon of its own yet.
+has no Contributors or Models tabs. Onda's accent is `Accent::Onda` and its icon comes from
+`nodalia-app-icon`, with the style chosen in Preferences.
 
 ## Release
 

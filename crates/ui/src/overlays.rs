@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use egui::{Context, RichText, ScrollArea, Ui, vec2};
+use nodalia_app_icon::Style;
 use nodalia_theme::about::{self, Info, Link};
 use nodalia_theme::creator::{self, Look};
 use nodalia_theme::for_egui::color;
@@ -45,7 +46,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
         Overlay::None => true,
         Overlay::Preferences => preferences(ctx, app, &look),
         Overlay::Shortcuts => shortcuts(ctx, app.lang(), &look),
-        Overlay::About => about_window(ctx, app.lang(), &look),
+        Overlay::About => about_window(ctx, app.lang(), &look, app.icon_style),
         Overlay::Unsaved(pending) => unsaved(ctx, app, &look, pending.clone()),
         Overlay::Takes(paths) => takes(ctx, app, &look, paths),
         Overlay::Recover { path, untitled } => recover(ctx, app, &look, path, *untitled),
@@ -81,6 +82,12 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
                         }
                     }
                 });
+                ui.add_space(12.0);
+                ui.label(RichText::new(lang.tr("App icon")).strong());
+                ui.add_space(4.0);
+                if nodalia_app_icon::preferences(ui, lang.id()) {
+                    app.icon_changed();
+                }
                 ui.add_space(12.0);
                 ui.label(RichText::new(lang.tr("Language")).strong());
                 ui.horizontal(|ui| {
@@ -159,7 +166,7 @@ fn shortcuts(ctx: &Context, lang: Lang, look: &Look) -> bool {
     close
 }
 
-fn about_window(ctx: &Context, lang: Lang, look: &Look) -> bool {
+fn about_window(ctx: &Context, lang: Lang, look: &Look, style: Style) -> bool {
     let links = [
         Link {
             label: lang.tr("Website"),
@@ -182,13 +189,11 @@ fn about_window(ctx: &Context, lang: Lang, look: &Look) -> bool {
     close |= modal(ctx, look, "onda_about", about::measures::WIDTH, |ui| {
         close |= title(ui, look, lang.tr("About Onda"), "onda_about");
         let page = about::page(ui, look, &info, |ui, rect| {
-            if let Some(icon) = nodalia_theme::icons::get("waveform") {
-                nodalia_theme::icons::paint(
-                    ui.painter(),
-                    rect.shrink(12.0),
-                    icon,
-                    nodalia_theme::icons::Style::bold(color(look.palette.accent_default)),
-                );
+            let icon = &nodalia_app_icon::apps::ONDA;
+            if let Some(texture) = nodalia_app_icon::texture(ui.ctx(), icon, style, rect.width()) {
+                let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                ui.painter()
+                    .image(texture.id(), rect, whole, egui::Color32::WHITE);
             }
         });
         if let Some(link) = page.picked.and_then(|i| links.get(i)) {

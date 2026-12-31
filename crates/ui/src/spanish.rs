@@ -14,6 +14,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Adds to", "Se añade a"),
     ("Alt + drag", "Alt + arrastrar"),
     ("Analyse loudness", "Analizar sonoridad"),
+    ("App icon", "Icono de la app"),
     ("Appearance", "Apariencia"),
     ("Applies the next time Onda starts.", "Se aplica la próxima vez que se abra Onda."),
     ("Arm an audio track before recording.", "Arma una pista de audio antes de grabar."),

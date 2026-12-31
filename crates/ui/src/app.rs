@@ -147,6 +147,8 @@ pub struct App {
     last_autosave: Instant,
     /// Takes cut short in an earlier run, until the person is asked about them.
     leftovers: Vec<PathBuf>,
+    /// The icon the person chose, for About.
+    pub(crate) icon_style: nodalia_app_icon::Style,
     /// The playhead while there is no audio device, in samples.
     parked: u64,
     meters: Vec<Level>,
@@ -234,6 +236,7 @@ impl App {
             take: None,
             last_autosave: Instant::now(),
             leftovers: Vec::new(),
+            icon_style: crate::app_icon().style(),
             parked: 0,
             meters: Vec::new(),
             dock: Dock::Notes,
@@ -1469,6 +1472,10 @@ impl App {
                 self.plugins.search_afresh();
             }
         });
+    }
+
+    pub(crate) fn icon_changed(&mut self) {
+        self.icon_style = crate::app_icon().style();
     }
 
     /// Playhead, meters, recording and autosave.
