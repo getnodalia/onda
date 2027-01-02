@@ -3,9 +3,9 @@
 Nodalia's audio workstation: record, edit, sequence and mix, written in Rust with its own audio
 engine. Download the [latest release](https://github.com/getnodalia/onda/releases/latest).
 
-[**Onda 0.2.0**](docs/release-notes/v0.2.0.md) · From Home, open a recent project, import audio or MIDI, or try the demo. Opening an .ond file takes you straight to the editor.
+[**Onda 0.2.1**](docs/release-notes/v0.2.1.md) · Choose a project sample rate on Home and use your system language at launch.
 
-## Home and language in this branch
+## Home and language
 
 Start a project at 48 kHz, 44.1 kHz or 96 kHz from the Creator Home sheets. Open a recent
 project, import audio or MIDI, or open the demo from the tray. Use **Back to editor** to
