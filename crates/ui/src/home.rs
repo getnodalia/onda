@@ -81,7 +81,10 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, look: &Look) {
         .paths()
         .iter()
         .map(|path| Work {
-            title: path.file_name().and_then(|s| s.to_str()).unwrap_or_default(),
+            title: path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default(),
             path: path.to_str().unwrap_or_default(),
             menu: &menu,
             ..Work::default()
