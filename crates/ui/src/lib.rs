@@ -23,6 +23,8 @@ mod chrome;
 mod commands;
 mod dock;
 mod draw;
+mod history;
+mod home;
 mod i18n;
 mod icons;
 mod inspector;
@@ -50,5 +52,5 @@ pub fn app_icon() -> nodalia_app_icon::Chooser {
 
 /// Whether the window should be created without the desktop's title bar.
 pub fn draws_own_frame() -> bool {
-    NDL_CONTROLS_POSSIBLE && !prefs::Prefs::load().native_controls
+    nodalia_caption::WANTED || (NDL_CONTROLS_POSSIBLE && !prefs::Prefs::load().native_controls)
 }

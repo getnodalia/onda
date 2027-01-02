@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The window frame when Onda draws it (Linux, unless the person picked the desktop's own): the
-//! empty part of the top bar moves the window, a double click maximizes it, the edges resize it
-//! and the NDL controls sit on the right. macOS and Windows keep their native title bar.
+//! Dragging and resizing for the integrated top bar. Windows uses Nodalia Caption,
+//! macOS overlays its own traffic lights, and Linux can use the desktop frame.
 
 use egui::{CursorIcon, PointerButton, Rect, ResizeDirection, Sense, Ui, ViewportCommand, pos2};
 use nodalia_theme::titlebar::{Placement, Side};
@@ -12,6 +11,18 @@ use crate::i18n::Lang;
 
 /// Whether this platform may draw NDL window controls at all.
 pub const NDL_CONTROLS_POSSIBLE: bool = cfg!(target_os = "linux");
+
+pub(crate) fn caption(ui: &Ui, row: Rect, lang: Lang) {
+    let labels = nodalia_caption::Labels {
+        minimize: lang.tr("Minimize"),
+        maximize: lang.tr("Maximize"),
+        restore: lang.tr("Restore"),
+        close: lang.tr("Close"),
+    };
+    if let Some(command) = nodalia_caption::show(ui, row, labels) {
+        ui.ctx().send_viewport_cmd(command);
+    }
+}
 
 /// Room the controls take at the right of the bar, margin included.
 pub(crate) const CONTROLS_WIDTH: f32 = window_controls::WIDTH + space::SM;

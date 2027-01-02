@@ -1,8 +1,9 @@
 # Onda
 
 Nodalia's audio workstation: record, edit, sequence and mix, written in Rust with its own audio
-engine. In early development: the first release is
-[0.1.0](https://github.com/getnodalia/onda/releases).
+engine. Download the [latest release](https://github.com/getnodalia/onda/releases/latest).
+
+[**Onda 0.2.0**](docs/release-notes/v0.2.0.md) · From Home, open a recent project, import audio or MIDI, or try the demo. Opening an .ond file takes you straight to the editor.
 
 ## What works today
 
