@@ -26,8 +26,15 @@ fn modal(
     egui::Modal::new(egui::Id::unique(id))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(width.min(ctx.content_rect().width() - 40.0));
-            add(ui);
+            let screen = ctx.content_rect();
+            ui.set_width(width.min((screen.width() - 60.0).max(1.0)));
+            if matches!(id, "onda_prefs" | "onda_shortcuts") {
+                add(ui);
+            } else {
+                ScrollArea::vertical()
+                    .max_height((screen.height() - 60.0).max(1.0))
+                    .show(ui, add);
+            }
         })
         .should_close()
 }
@@ -167,6 +174,7 @@ fn shortcuts(ctx: &Context, lang: Lang, look: &Look) -> bool {
         let height = (ctx.content_rect().height() - 150.0).clamp(100.0, 420.0);
         let body = ScrollArea::both()
             .max_height(height)
+            .min_scrolled_height(height)
             .auto_shrink([false, false]);
         body.show(ui, |ui| {
             egui::Grid::new("onda_keys")

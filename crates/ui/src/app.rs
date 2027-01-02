@@ -1664,6 +1664,9 @@ impl App {
         }
         let picked = self.global_menu.as_ref().map(GlobalMenu::take);
         for id in picked.into_iter().flatten() {
+            if !matches!(self.overlay, Overlay::None) {
+                break;
+            }
             if let Some(cmd) = Cmd::from_id(&id) {
                 self.run_cmd(ctx, cmd);
             }
@@ -1697,8 +1700,10 @@ impl App {
         if matches!(self.overlay, Overlay::None) && !self.leftovers.is_empty() {
             self.overlay = Overlay::Takes(std::mem::take(&mut self.leftovers));
         }
-        self.dropped(&ctx);
-        self.shortcuts(&ctx);
+        if matches!(self.overlay, Overlay::None) {
+            self.dropped(&ctx);
+            self.shortcuts(&ctx);
+        }
         #[cfg(target_os = "linux")]
         self.global_menu(&ctx);
         self.tick(&ctx);
@@ -1721,6 +1726,9 @@ impl App {
                 .collect()
         });
         for path in files {
+            if !matches!(self.overlay, Overlay::None) {
+                break;
+            }
             let extension = path
                 .extension()
                 .and_then(|e| e.to_str())
