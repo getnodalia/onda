@@ -195,6 +195,35 @@ fn menu(ui: &mut Ui, app: &mut App) {
     }
 }
 
+fn home_menu_row(ui: &mut Ui, look: &Look, icon: &str, label: &str) -> egui::Response {
+    let p = &look.palette;
+    let (row, response) = ui.allocate_exact_size(vec2(220.0, 32.0), egui::Sense::click());
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(
+            row,
+            egui::CornerRadius::same(creator::layout::CONTROL_RADIUS),
+            color(p.control_bg_hover),
+        );
+    }
+    let center = pos2(row.left() + 18.0, row.center().y);
+    crate::icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(center, vec2(16.0, 16.0)),
+        16.0,
+        icon,
+        crate::icons::Ink::Mono(color(p.text_secondary)),
+    );
+    ui.painter().text(
+        pos2(row.left() + 36.0, row.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::new(13.5, look.medium.clone()),
+        color(p.text_primary),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));
+    response
+}
+
 fn position_text(app: &App) -> (String, String) {
     let project = app.session.project();
     let tick = app.position_tick();
@@ -268,8 +297,13 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
                 let look = Look::new(palette);
                 let menu = icon_button(ui, &palette, "menu", lang.tr("Menu"), false, None, true);
                 egui::Popup::menu(&menu).show(|ui| {
-                    for cmd in [Cmd::Preferences, Cmd::Shortcuts, Cmd::About, Cmd::Quit] {
-                        if ui.button(cmd.label(lang)).clicked() {
+                    for (cmd, icon) in [
+                        (Cmd::Preferences, "settings"),
+                        (Cmd::Shortcuts, "keyboard"),
+                        (Cmd::About, "info"),
+                        (Cmd::Quit, "power"),
+                    ] {
+                        if home_menu_row(ui, &look, icon, cmd.label(lang)).clicked() {
                             picked = Some(cmd);
                             ui.close();
                         }

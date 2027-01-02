@@ -361,3 +361,35 @@ fn recover(ctx: &Context, app: &mut App, look: &Look, path: &Path, untitled: boo
     }
     true
 }
+
+#[test]
+fn preference_pages_keep_the_same_frame() {
+    let ctx = Context::default();
+    let mut app = App::new(crate::Options::default());
+    app.overlay = Overlay::Preferences;
+    let id = egui::Id::unique("onda_prefs");
+    let small = egui::vec2(900.0, 560.0);
+    for size in [small, egui::vec2(1440.0, 900.0)] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut initial = None;
+        for page in [0, 1, 2, 0] {
+            app.preferences_page = page;
+            for tick in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| app.show(ui));
+                out.textures_delta.clear();
+                // Allow sizing only on opening, never on a page change.
+                if initial.is_none() && tick < 2 {
+                    continue;
+                }
+                assert!(matches!(app.overlay, Overlay::Preferences));
+                let rect = ctx.memory(|m| m.area_rect(id)).expect("Preferences");
+                assert!(screen.contains_rect(rect), "{page} at {size:?}: {rect:?}");
+                assert_eq!(rect, *initial.get_or_insert(rect), "page {page}");
+            }
+        }
+    }
+}
