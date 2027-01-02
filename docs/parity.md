@@ -72,3 +72,5 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-31 | 11 | Plug-in scans are remembered, and new files are read several at a time (G2). |
 | 2026-12-31 | 12 | Takes are written to disk while recording, and one cut short is offered back at the next start (A2). |
 | 2027-01-02 | 13 | Creator Home, recent projects, platform controls and separate preference pages. |
+
+Window controls use the same illustrated choices as Relieve and preserve the next-launch setting.

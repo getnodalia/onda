@@ -160,12 +160,22 @@ fn appearance(ui: &mut Ui, cx: &Cx, app: &mut App, prefs: &mut crate::prefs::Pre
         prefs.language = languages[i];
     }
     if crate::chrome::NDL_CONTROLS_POSSIBLE {
-        cx.switch(
+        let own = pictures::window_buttons(true);
+        let native = pictures::window_buttons(false);
+        let cards = [
+            Card::new("Nodalia", &own),
+            Card::new(lang.tr("Desktop"), &native),
+        ];
+        let current = usize::from(prefs.native_controls);
+        if let Some(i) = cx.cards(
             ui,
-            lang.tr("Use the desktop's own title bar"),
+            lang.tr("Window controls"),
             lang.tr("Applies the next time Onda starts."),
-            &mut prefs.native_controls,
-        );
+            &cards,
+            current,
+        ) {
+            prefs.native_controls = i == 1;
+        }
     }
     cx.section(ui, lang.tr("Window"), |ui| {
         cx.block(ui, lang.tr("App icon"), |ui| {
