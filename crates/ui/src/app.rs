@@ -332,6 +332,10 @@ impl App {
             .lang_override
             .or(self.prefs.language)
             .unwrap_or_else(Lang::system);
+        #[cfg(target_os = "linux")]
+        if let Some(menu) = &self.global_menu {
+            menu.update(&Self::desktop_menus(lang));
+        }
         self.shared.model.borrow_mut().lang = lang;
         self.shared.changed();
     }
@@ -1643,26 +1647,31 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
+    fn desktop_menus(lang: Lang) -> Vec<nodalia_global_menu::Menu> {
+        use nodalia_global_menu::{Entry, Menu};
+        crate::commands::MENUS
+            .iter()
+            .map(|(title, entries)| {
+                Menu::new(
+                    crate::commands::menu_title(title, lang),
+                    entries
+                        .iter()
+                        .map(|e| match e {
+                            Some(c) => Entry::action(c.id(), c.label(lang)),
+                            None => Entry::Separator,
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
     fn global_menu(&mut self, ctx: &Context) {
-        use nodalia_global_menu::{Entry, GlobalMenu, Menu};
+        use nodalia_global_menu::GlobalMenu;
         if !self.global_menu_tried {
             self.global_menu_tried = true;
-            let lang = self.lang();
-            let menus: Vec<Menu> = crate::commands::MENUS
-                .iter()
-                .map(|(title, entries)| {
-                    Menu::new(
-                        crate::commands::menu_title(title, lang),
-                        entries
-                            .iter()
-                            .map(|e| match e {
-                                Some(c) => Entry::action(c.id(), c.label(lang)),
-                                None => Entry::Separator,
-                            })
-                            .collect(),
-                    )
-                })
-                .collect();
+            let menus = Self::desktop_menus(self.lang());
             let repaint = ctx.clone();
             self.global_menu = GlobalMenu::start(&menus, move || repaint.request_repaint());
         }
@@ -1685,6 +1694,9 @@ impl App {
     /// One frame.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.appearance_applied.is_none() {
+            ctx.set_fonts(nodalia_theme::engineering::font_definitions());
+        }
         self.theme(&ctx);
         if self.assistant.is_none() {
             let mut a = crate::assistant::new(&ctx);
@@ -1750,5 +1762,23 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn desktop_menu_translates_commands_without_changing_their_ids() {
+    use nodalia_global_menu::Entry;
+
+    for (lang, file, new) in [
+        (Lang::Es, "Archivo", "Proyecto nuevo"),
+        (Lang::En, "File", "New project"),
+    ] {
+        let menus = App::desktop_menus(lang);
+        assert_eq!(menus[0].title, file);
+        assert!(matches!(
+            &menus[0].entries[0],
+            Entry::Action(a) if a.id == Cmd::New.id() && a.label == new
+        ));
     }
 }

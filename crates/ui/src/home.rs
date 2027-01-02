@@ -5,6 +5,7 @@ use egui::{Color32, Pos2, Rect, Ui, pos2, vec2};
 use nodalia_theme::Accent;
 use nodalia_theme::creator::Look;
 use nodalia_theme::creator_start::{self as start, Pick, Sheet, Work};
+use nodalia_theme::engineering::{MEDIUM, SEMIBOLD};
 use nodalia_theme::shell::{Colors, Style};
 use onda_project::Project;
 
@@ -108,7 +109,14 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, look: &Look) {
     };
     let mut colors = Colors::new(app.dark_mode().is_dark(), Accent::Onda);
     colors.bg = look.palette.surface_window;
-    let style = Style::new(colors);
+    let mut style = Style::new(colors);
+    // The font definitions installed on startup take effect on the next pass.
+    let strong = egui::FontFamily::Name(SEMIBOLD.into());
+    if ui.fonts(|f| f.definitions().families.contains_key(&strong)) {
+        style = style
+            .strong_family(strong)
+            .medium_family(egui::FontFamily::Name(MEDIUM.into()));
+    }
     let area = ui.available_rect_before_wrap();
     if let Some(pick) = start::view(ui, &style, Accent::Onda, area, &page, &mut app.home_start) {
         activate(app, ui.ctx(), pick);

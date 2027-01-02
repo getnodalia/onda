@@ -5,6 +5,16 @@ engine. Download the [latest release](https://github.com/getnodalia/onda/release
 
 [**Onda 0.2.0**](docs/release-notes/v0.2.0.md) · From Home, open a recent project, import audio or MIDI, or try the demo. Opening an .ond file takes you straight to the editor.
 
+## Home and language in this branch
+
+Start a project at 48 kHz, 44.1 kHz or 96 kHz from the Creator Home sheets. Open a recent
+project, import audio or MIDI, or open the demo from the tray. Use **Back to editor** to
+return to a session without replacing it. The recent project menu changes only the list.
+
+**Preferences → Language → System** follows the first English or Spanish entry in the
+desktop's preferred languages and falls back to English. A saved language overrides System.
+Use `--lang es` or `--lang en` to override it at launch.
+
 ## What works today
 
 - **Tracks:** audio, instrument and bus tracks, sends (pre or post fader), buses feeding buses, solo,
