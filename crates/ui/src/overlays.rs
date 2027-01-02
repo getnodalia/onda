@@ -128,6 +128,9 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
     if close {
         app.preference_state.query.clear();
     }
+    if prefs.scale != app.prefs.scale {
+        ctx.set_zoom_factor(f32::from(prefs.scale.unwrap_or(100)) / 100.0);
+    }
     if prefs != app.prefs {
         app.prefs = prefs;
         app.save_prefs();
@@ -158,6 +161,22 @@ fn appearance(ui: &mut Ui, cx: &Cx, app: &mut App, prefs: &mut crate::prefs::Pre
         .unwrap_or(0);
     if let Some(i) = cx.choice(ui, lang.tr("Language"), "", &names, index) {
         prefs.language = languages[i];
+    }
+    let sizes = crate::prefs::SCALES;
+    let captions = sizes.map(|n| format!("{n} %"));
+    let samples = sizes.map(|n| pictures::interface_size(f32::from(n) / 100.0));
+    let cards: Vec<_> = captions
+        .iter()
+        .zip(&samples)
+        .map(|(name, sample)| Card::new(name, sample))
+        .collect();
+    let selected = sizes
+        .iter()
+        .position(|n| *n == prefs.scale.unwrap_or(100))
+        .unwrap_or(1);
+    let pick = cx.cards(ui, lang.tr("Interface size"), "", &cards, selected);
+    if let Some(&n) = pick.and_then(|i| sizes.get(i)) {
+        prefs.scale = (n != 100).then_some(n);
     }
     if crate::chrome::NDL_CONTROLS_POSSIBLE {
         let own = pictures::window_buttons(true);

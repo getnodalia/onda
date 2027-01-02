@@ -74,3 +74,4 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2027-01-02 | 13 | Creator Home, recent projects, platform controls and separate preference pages. |
 
 Window controls use the same illustrated choices as Relieve and preserve the next-launch setting.
+The Appearance page previews five sizes from 90% to 150% relative to the desktop. The saved size is independent of timeline zoom.

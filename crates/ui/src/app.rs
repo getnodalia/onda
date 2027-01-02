@@ -1683,6 +1683,9 @@ impl App {
         let ctx = ui.ctx().clone();
         if self.appearance_applied.is_none() {
             ctx.set_fonts(nodalia_theme::engineering::font_definitions());
+            if let Some(percent) = self.prefs.scale {
+                ctx.set_zoom_factor(f32::from(percent) / 100.0);
+            }
         }
         self.theme(&ctx);
         if self.assistant.is_none() {

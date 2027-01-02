@@ -131,6 +131,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Instrument", "Instrumento"),
     ("Instrument track", "Pista de instrumento"),
     ("Instruments", "Instrumentos"),
+    ("Interface size", "Tamaño de la interfaz"),
     ("Invert left", "Invertir izquierda"),
     ("Invert right", "Invertir derecha"),
     ("Keyboard shortcuts", "Atajos de teclado"),
