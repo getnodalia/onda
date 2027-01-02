@@ -16,8 +16,12 @@ pub(crate) enum Theme {
     Dark,
 }
 
+pub(crate) const SCALES: [u16; 5] = [90, 100, 110, 125, 150];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Prefs {
+    /// Percentage relative to the desktop. None follows the desktop unchanged.
+    pub scale: Option<u16>,
     pub theme: Theme,
     /// `None` follows the system.
     pub language: Option<Lang>,
@@ -60,6 +64,11 @@ pub(crate) fn state_dir() -> PathBuf {
 impl Prefs {
     fn from_json(value: &Value) -> Self {
         Self {
+            scale: value
+                .get("interface_scale")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| *n != 100 && SCALES.contains(n)),
             theme: match value.get("theme").and_then(Value::as_str) {
                 Some("light") => Theme::Light,
                 Some("dark") => Theme::Dark,
@@ -79,6 +88,7 @@ impl Prefs {
 
     fn to_json(self) -> Value {
         json!({
+            "interface_scale": self.scale.unwrap_or(100),
             "theme": match self.theme {
                 Theme::System => "system",
                 Theme::Light => "light",
@@ -116,8 +126,17 @@ mod tests {
     use crate::i18n::Lang;
 
     #[test]
+    fn scale_is_optional_and_bounded() {
+        for n in [0, 100, 144, 99999] {
+            let value = serde_json::json!({"interface_scale": n});
+            assert_eq!(Prefs::from_json(&value).scale, None);
+        }
+    }
+
+    #[test]
     fn preferences_go_both_ways_and_junk_is_the_default() {
         let prefs = Prefs {
+            scale: Some(125),
             theme: Theme::Dark,
             language: Some(Lang::Es),
             native_controls: true,
