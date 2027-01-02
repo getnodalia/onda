@@ -309,14 +309,20 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
                         }
                     }
                 });
-                if creator::secondary_button(ui, &look, lang.tr("Back to editor"), true).clicked() {
-                    app.at_home = false;
+                crate::home::brand(ui, app);
+                if app.from_editor {
+                    let back = lang.tr("Back to editor");
+                    if creator::secondary_button(ui, &look, back, true).clicked() {
+                        app.at_home = false;
+                    }
+                    ui.add(egui::Label::new(app.project_name()).truncate());
                 }
                 return;
             }
             menu(ui, app);
             let idle = !app.recording() && !app.playing();
             if icon_button(ui, &palette, "home", lang.tr("Home"), false, None, idle).clicked() {
+                app.from_editor = true;
                 app.at_home = true;
             }
             if width >= 1260.0 {

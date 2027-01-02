@@ -30,6 +30,7 @@ nodui-kit-egui.workspace = true
 nodalia-theme.workspace = true
 nodalia-app-icon.workspace = true
 rfd = "0.17"
+sys-locale = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nodalia-global-menu = { git = "https://github.com/getnodalia/nodalia-design", rev = "fa9f561bd22930a4f75dad023234125e4f8192ae" }

@@ -91,7 +91,7 @@ fn takes_dir() -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
     Quit,
-    New,
+    New(u32),
     Demo,
     Open(PathBuf),
 }
@@ -129,6 +129,8 @@ struct Take {
 
 pub struct App {
     pub(crate) at_home: bool,
+    pub(crate) home_start: nodalia_theme::creator_start::State,
+    pub(crate) from_editor: bool,
     pub(crate) history: crate::history::History,
     pub(crate) preferences_page: usize,
     pub(crate) session: Session,
@@ -223,6 +225,8 @@ impl App {
         let shared = Shared::new(model(Project::new("", Project::DEFAULT_SAMPLE_RATE), lang));
         let mut app = Self {
             at_home: crate::home::starts_at_home(&options),
+            home_start: Default::default(),
+            from_editor: false,
             history: crate::history::History::load(Some(&crate::prefs::config_dir())),
             preferences_page: 0,
             session: Session::default(),
@@ -858,7 +862,7 @@ impl App {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Pending::New => self.replace("file.new", &json!({})),
+            Pending::New(rate) => self.replace("file.new", &json!({ "sample_rate": rate })),
             Pending::Demo => self.replace("file.demo", &json!({})),
             Pending::Open(path) => self.open(path),
         }
@@ -983,7 +987,7 @@ impl App {
             (m.track, m.clip, m.note, m.roll, m.selected.clone())
         };
         match cmd {
-            Cmd::New => self.guarded(ctx, Pending::New),
+            Cmd::New => self.guarded(ctx, Pending::New(Project::DEFAULT_SAMPLE_RATE)),
             Cmd::Demo => self.guarded(ctx, Pending::Demo),
             Cmd::Open => {
                 if let Some(path) = rfd::FileDialog::new()

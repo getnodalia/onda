@@ -3,13 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use nodalia_theme::creator::home::{Recent, RecentPick};
-
 const LIMIT: usize = 12;
 
 #[derive(Default)]
 pub(crate) struct History {
     paths: Vec<PathBuf>,
+    // Preserve the grid/list flag in existing recent.json files for older versions.
     list: bool,
     file: Option<PathBuf>,
 }
@@ -68,46 +67,20 @@ impl History {
         }
     }
 
-    pub fn show(
-        &mut self,
-        draw: impl FnOnce(&[Recent<'_>], &mut bool) -> Option<RecentPick>,
-    ) -> Option<RecentPick> {
-        let mut grid = !self.list;
-        let files: Vec<_> = self
-            .paths
-            .iter()
-            .map(|path| Recent {
-                name: path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default(),
-                folder: path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default(),
-                path: path.to_str().unwrap_or_default(),
-                thumb: None,
-            })
-            .collect();
-        let picked = draw(&files, &mut grid);
-        let mut changed = self.list == grid;
-        self.list = !grid;
-        match picked {
-            Some(RecentPick::Remove(i)) if i < self.paths.len() => {
-                self.paths.remove(i);
-                changed = true;
-            }
-            Some(RecentPick::Clear) => {
-                self.paths.clear();
-                changed = true;
-            }
-            _ => {}
-        }
-        if changed {
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.paths.len() {
+            self.paths.remove(index);
             let _ = self.save();
         }
-        picked
+    }
+
+    pub fn clear(&mut self) {
+        self.paths.clear();
+        let _ = self.save();
     }
 
     pub fn path(&self, index: usize) -> Option<PathBuf> {
@@ -147,9 +120,11 @@ mod tests {
                 .first()
                 .is_some_and(|p| p.ends_with("scene-1"))
         );
-        history.show(|_, _| Some(RecentPick::Remove(0)));
+        history.remove(usize::MAX);
+        assert_eq!(history.paths.len(), LIMIT);
+        history.remove(0);
         assert_eq!(history.paths.len(), LIMIT - 1);
-        history.show(|_, _| Some(RecentPick::Clear));
+        history.clear();
         assert!(history.paths.is_empty());
     }
 }
