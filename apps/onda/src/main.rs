@@ -141,7 +141,8 @@ impl Window {
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        frame.set_traffic_lights_position(ui.ctx(), self.app.title_row(), 14.0);
         self.app.show(ui);
         let ctx = ui.ctx().clone();
         self.picture(&ctx);

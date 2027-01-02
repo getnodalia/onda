@@ -96,7 +96,6 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, look: &Look) {
     match pick {
         Some(Pick::NewFile) => command = Some(Cmd::New),
         Some(Pick::Open) => command = Some(Cmd::Open),
-        Some(Pick::Home) => app.at_home = false,
         Some(Pick::Link(i)) => {
             if let Some(link) = links.get(i) {
                 ctx.open_url(egui::OpenUrl::new_tab(link.url));

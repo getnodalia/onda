@@ -1670,6 +1670,11 @@ impl App {
         }
     }
 
+    /// Vertical span of the visible top bar, in window points.
+    pub fn title_row(&self) -> egui::Rangef {
+        crate::layout::title_row(self)
+    }
+
     /// One frame.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();

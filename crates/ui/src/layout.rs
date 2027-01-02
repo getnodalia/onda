@@ -28,6 +28,18 @@ const ROOM: f32 = 760.0;
 /// Where the "add track" button sits over the arrangement's header.
 const ADD_TRACK: (f32, f32) = (arrange::HEADER - 38.0, 4.0);
 
+fn bar_height(app: &App) -> f32 {
+    if app.at_home {
+        creator::layout::APP_BAR
+    } else {
+        BAR
+    }
+}
+
+pub(crate) fn title_row(app: &App) -> egui::Rangef {
+    egui::Rangef::new(f32::from(GAP), bar_height(app) - f32::from(HALF))
+}
+
 pub(crate) fn show(ui: &mut Ui, app: &mut App) {
     let ndl = chrome::NDL_CONTROLS_POSSIBLE && !app.prefs.native_controls;
     if ndl || nodalia_caption::WANTED {
@@ -45,11 +57,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         })
     };
     egui::Panel::top("onda_bar")
-        .exact_size(if app.at_home {
-            creator::layout::APP_BAR
-        } else {
-            BAR
-        })
+        .exact_size(bar_height(app))
         .frame(margin(GAP, GAP, GAP, HALF))
         .show_separator_line(false)
         .show(ui, |ui| top_bar(ui, app, ndl));
