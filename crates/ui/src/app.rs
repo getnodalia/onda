@@ -128,6 +128,9 @@ struct Take {
 }
 
 pub struct App {
+    pub(crate) at_home: bool,
+    pub(crate) history: crate::history::History,
+    pub(crate) preferences_page: usize,
     pub(crate) session: Session,
     pub(crate) shared: Shared,
     arrange: Host,
@@ -219,6 +222,9 @@ impl App {
         let lang = options.lang.or(prefs.language).unwrap_or_else(Lang::system);
         let shared = Shared::new(model(Project::new("", Project::DEFAULT_SAMPLE_RATE), lang));
         let mut app = Self {
+            at_home: crate::home::starts_at_home(&options),
+            history: crate::history::History::load(Some(&crate::prefs::config_dir())),
+            preferences_page: 0,
             session: Session::default(),
             arrange: Host::new(Arrange::view(shared.clone())),
             mixer: Host::new(Mixer::view(shared.clone())),
@@ -349,7 +355,21 @@ impl App {
             self.stop_recording();
         }
         match self.session.execute(id, params) {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                match id {
+                    "file.new" | "file.demo" | "media.import" | "midi.import" => {
+                        self.at_home = false;
+                    }
+                    "file.save" | "file.open" => {
+                        self.at_home = false;
+                        if let Some(path) = self.session.path() {
+                            self.history.remember(path);
+                        }
+                    }
+                    _ => {}
+                }
+                Some(value)
+            }
             Err(e) => {
                 self.fail(e.0);
                 None
@@ -708,6 +728,7 @@ impl App {
 
     /// Bring takes that were cut short into new tracks, where they were recorded.
     pub(crate) fn recover_takes(&mut self, paths: &[PathBuf]) {
+        self.at_home = false;
         let name = self.lang().tr("Recovered take");
         for path in paths {
             let at = path
@@ -953,6 +974,9 @@ impl App {
 
     pub(crate) fn run_cmd(&mut self, ctx: &Context, cmd: Cmd) {
         let lang = self.lang();
+        if self.at_home && !crate::home::available(cmd) {
+            return;
+        }
         let playhead = beats(self.position_tick());
         let (track, clip, note, roll, selected) = {
             let m = self.shared.model.borrow();

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+nodalia-caption = { git = "https://github.com/getnodalia/nodalia-design", rev = "e862fd8e6151bde3903a45d0f659fd0087652011" }
 onda-time.workspace = true
 onda-dsp.workspace = true
 onda-media.workspace = true

@@ -179,6 +179,15 @@ fn main() -> ExitCode {
         .with_inner_size(args.size)
         .with_min_inner_size([900.0, 560.0])
         .with_decorations(!onda_ui::draws_own_frame());
+    let viewport = if cfg!(target_os = "macos") {
+        viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+            .with_titlebar_buttons_shown(true)
+    } else {
+        viewport
+    };
     let native = eframe::NativeOptions {
         viewport,
         ..Default::default()

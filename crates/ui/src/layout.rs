@@ -30,7 +30,7 @@ const ADD_TRACK: (f32, f32) = (arrange::HEADER - 38.0, 4.0);
 
 pub(crate) fn show(ui: &mut Ui, app: &mut App) {
     let ndl = chrome::NDL_CONTROLS_POSSIBLE && !app.prefs.native_controls;
-    if ndl {
+    if ndl || nodalia_caption::WANTED {
         chrome::resize_edges(ui);
     }
     let palette = app.palette();
@@ -45,10 +45,20 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App) {
         })
     };
     egui::Panel::top("onda_bar")
-        .exact_size(BAR)
+        .exact_size(if app.at_home {
+            creator::layout::APP_BAR
+        } else {
+            BAR
+        })
         .frame(margin(GAP, GAP, GAP, HALF))
         .show_separator_line(false)
         .show(ui, |ui| top_bar(ui, app, ndl));
+    if app.at_home {
+        egui::CentralPanel::default()
+            .frame(margin(GAP, GAP, HALF, GAP))
+            .show(ui, |ui| crate::home::show(ui, app, &look));
+        return;
+    }
     egui::Panel::bottom("onda_status")
         .exact_size(26.0)
         .frame(margin(GAP + 6, GAP + 6, 0, 4))
@@ -132,13 +142,9 @@ fn menu(ui: &mut Ui, app: &mut App) {
     let lang = app.lang();
     let ctx = ui.ctx().clone();
     let palette = app.palette();
-    let button = egui::Button::new(
-        RichText::new("☰")
-            .size(18.0)
-            .color(color(palette.text_primary)),
-    )
-    .frame(false)
-    .min_size(vec2(32.0, 30.0));
+    let button = egui::Button::new("")
+        .frame(false)
+        .min_size(vec2(32.0, 30.0));
     let mut picked = None;
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
         ui.set_min_width(230.0);
@@ -166,6 +172,13 @@ fn menu(ui: &mut Ui, app: &mut App) {
             });
         }
     });
+    crate::icons::paint(
+        ui.painter(),
+        response.rect,
+        18.0,
+        "menu",
+        crate::icons::Ink::Mono(color(palette.text_primary)),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, lang.tr("Menu"))
     });
@@ -213,12 +226,23 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
         egui::CornerRadius::same(creator::layout::ISLAND_RADIUS),
         color(palette.surface_panel),
     );
-    if ndl {
+    if ndl || nodalia_caption::WANTED || cfg!(target_os = "macos") {
         chrome::drag_area(ui, full);
     }
-    let room = if ndl { chrome::CONTROLS_WIDTH } else { 0.0 };
+    let room = if nodalia_caption::WANTED {
+        nodalia_caption::WIDTH
+    } else if ndl {
+        chrome::CONTROLS_WIDTH
+    } else {
+        0.0
+    };
+    let inset = if cfg!(target_os = "macos") {
+        nodalia_theme::titlebar::MAC_LIGHTS
+    } else {
+        0.0
+    };
     let content = egui::Rect::from_min_max(
-        pos2(full.min.x + 6.0, full.min.y),
+        pos2(full.min.x + inset + 6.0, full.min.y),
         pos2(full.max.x - room - 6.0, full.max.y),
     );
     let width = content.width();
@@ -232,8 +256,28 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            if app.at_home {
+                let look = Look::new(palette);
+                let menu = icon_button(ui, &palette, "menu", lang.tr("Menu"), false, None, true);
+                egui::Popup::menu(&menu).show(|ui| {
+                    for cmd in [Cmd::Preferences, Cmd::Shortcuts, Cmd::About, Cmd::Quit] {
+                        if ui.button(cmd.label(lang)).clicked() {
+                            picked = Some(cmd);
+                            ui.close();
+                        }
+                    }
+                });
+                if creator::secondary_button(ui, &look, lang.tr("Back to editor"), true).clicked() {
+                    app.at_home = false;
+                }
+                return;
+            }
             menu(ui, app);
-            if width >= 1220.0 {
+            let idle = !app.recording() && !app.playing();
+            if icon_button(ui, &palette, "home", lang.tr("Home"), false, None, idle).clicked() {
+                app.at_home = true;
+            }
+            if width >= 1260.0 {
                 let name = app.project_name();
                 let dirty = if app.session.dirty() { "• " } else { "" };
                 ui.add_sized(
@@ -313,18 +357,21 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
                         );
                     });
                 });
-            pill(ui, &palette, |ui| {
-                for t in Tool::ALL {
-                    let cmd = Cmd::Tool(t);
-                    let lit = Some(color(palette.accent_default));
-                    if icon_button(ui, &palette, t.icon(), t.label(lang), tool == t, lit, true)
-                        .clicked()
-                    {
-                        picked = Some(cmd);
+            if width >= 920.0 {
+                pill(ui, &palette, |ui| {
+                    for t in Tool::ALL {
+                        let cmd = Cmd::Tool(t);
+                        let lit = Some(color(palette.accent_default));
+                        let current = tool == t;
+                        let label = t.label(lang);
+                        let tool = icon_button(ui, &palette, t.icon(), label, current, lit, true);
+                        if tool.clicked() {
+                            picked = Some(cmd);
+                        }
                     }
-                }
-            });
-            if width >= 960.0 {
+                });
+            }
+            if width >= 1000.0 {
                 egui::ComboBox::from_id_salt("onda_snap")
                     .width(92.0)
                     .selected_text(snap.label(lang))
@@ -337,7 +384,7 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 app.assistant_button(ui);
-                if width >= 1040.0 {
+                if width >= 1080.0 {
                     let undo = app.session.can_undo().is_some();
                     let redo = app.session.can_redo().is_some();
                     pill(ui, &palette, |ui| {
@@ -394,7 +441,9 @@ fn top_bar(ui: &mut Ui, app: &mut App, ndl: bool) {
             });
         },
     );
-    if ndl {
+    if nodalia_caption::WANTED {
+        chrome::caption(ui, full, lang);
+    } else if ndl {
         let mode = app.dark_mode();
         chrome::controls(ui, full, &palette, mode, lang);
     }
