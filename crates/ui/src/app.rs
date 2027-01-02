@@ -130,7 +130,7 @@ struct Take {
 pub struct App {
     pub(crate) at_home: bool,
     pub(crate) history: crate::history::History,
-    pub(crate) preferences_page: usize,
+    pub(crate) preference_state: nodalia_theme::engineering::preferences::State,
     pub(crate) session: Session,
     pub(crate) shared: Shared,
     arrange: Host,
@@ -224,7 +224,7 @@ impl App {
         let mut app = Self {
             at_home: crate::home::starts_at_home(&options),
             history: crate::history::History::load(Some(&crate::prefs::config_dir())),
-            preferences_page: 0,
+            preference_state: Default::default(),
             session: Session::default(),
             arrange: Host::new(Arrange::view(shared.clone())),
             mixer: Host::new(Mixer::view(shared.clone())),
@@ -1681,6 +1681,9 @@ impl App {
     /// One frame.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.appearance_applied.is_none() {
+            ctx.set_fonts(nodalia_theme::engineering::font_definitions());
+        }
         self.theme(&ctx);
         if self.assistant.is_none() {
             let mut a = crate::assistant::new(&ctx);

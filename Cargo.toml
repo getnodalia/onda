@@ -32,12 +32,12 @@ nodui-kit-core = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa92
 nodui-kit-egui = { git = "https://github.com/getnodalia/nodalia-ui", rev = "aa923882c7b46098fffedd0abc2c779efc62d962" }
 eframe = "0.37"
 egui = "0.37"
-nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2", features = ["egui", "creator"] }
+nodalia-theme = { git = "https://github.com/getnodalia/nodalia-design", rev = "ed224f04bd3eabfc3a04abb9c817df4b5d9c450c", features = ["egui", "creator", "engineering"] }
 cpal = "0.18"
 # Opening plug-in libraries, in the plug-in host process only.
 libloading = "0.8"
 # The suite's assistant: the chat panel, the user's own provider keys and the MCP server.
-nodalia-assistant = { git = "https://github.com/getnodalia/nodalia-design", rev = "bc2cbe35e50e8a28e5cafbd5b5b045c0d9254bf2" }
+nodalia-assistant = { git = "https://github.com/getnodalia/nodalia-design", rev = "ed224f04bd3eabfc3a04abb9c817df4b5d9c450c" }
 nodalia-app-icon = { git = "https://github.com/getnodalia/nodalia-design", rev = "39bd314b7a2cb09b6634251e7f200e9ddbad7ec3", features = ["egui"] }
 
 [workspace.lints.rust]

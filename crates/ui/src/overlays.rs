@@ -7,7 +7,8 @@ use egui::{Context, RichText, ScrollArea, Ui, vec2};
 use nodalia_app_icon::Style;
 use nodalia_theme::about::{self, Info, Link};
 use nodalia_theme::creator::{self, Look};
-use nodalia_theme::for_egui::color;
+use nodalia_theme::engineering::preferences::{self, Card, Cx, Labels, Page, pictures};
+use nodalia_theme::{Accent, Mode, engineering};
 use onda_session::autosave_path;
 
 use crate::app::{App, Overlay, Pending};
@@ -63,54 +64,65 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
     }
 }
 
+/// Measure the outer frame before any page runs. In small windows the minimum
+/// layout scrolls as a unit and never displaces the title or the close button.
+fn preference_view(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+    let height = (ui.ctx().content_rect().height() - 150.0).clamp(72.0, 550.0);
+    let extent = egui::vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(extent, egui::Sense::hover());
+    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    body.shrink_clip_rect(rect);
+    body.spacing_mut().scroll.floating_allocated_width = 12.0;
+    if extent.x < 560.0 || extent.y < 240.0 {
+        egui::ScrollArea::both()
+            .id_salt("compact-preferences")
+            .auto_shrink([false, false])
+            .show(&mut body, |ui| {
+                ui.set_width(extent.x.max(560.0));
+                ui.set_height(extent.y.max(240.0));
+                draw(ui);
+            });
+    } else {
+        draw(&mut body);
+    }
+}
+
 fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
     let lang = app.lang();
     let mut close = false;
     let mut prefs = app.prefs;
-    close |= modal(ctx, look, "onda_prefs", 780.0, |ui| {
+    close |= modal(ctx, look, "onda_prefs", 860.0, |ui| {
         close |= title(ui, look, lang.tr("Preferences"), "onda_prefs");
         ui.add_space(10.0);
-        let height = (ctx.content_rect().height() - 150.0).clamp(100.0, 480.0);
         let pages = [
-            ("palette", lang.tr("Appearance")),
-            ("effects", lang.tr("Plug-ins")),
-            ("sparkle", lang.tr("AI assistant")),
+            Page::new("look", lang.tr("Appearance"), "Onda").icon("palette"),
+            Page::new("plugins", lang.tr("Plug-ins"), "Onda").icon("effects"),
+            Page::new("assistant", lang.tr("AI assistant"), "Onda").icon("sparkle"),
         ];
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(184.0);
-                for (i, (icon, name)) in pages.into_iter().enumerate() {
-                    let active = app.preferences_page == i;
-                    if creator::home_row(ui, look, icon, name, active).clicked() {
-                        app.preferences_page = i;
-                    }
+        let labels = Labels {
+            search: lang.tr("Search"),
+            no_match: lang.tr("No setting matches"),
+        };
+        let mut state = std::mem::take(&mut app.preference_state);
+        let style = engineering::Look::new(look.palette);
+        preference_view(ui, |ui| {
+            preferences::show(ui, &style, &pages, &mut state, &labels, |ui, cx, page| {
+                match page {
+                    "plugins" => cx.block(ui, lang.tr("Plug-ins"), |ui| {
+                        app.plugin_preferences(ui, look);
+                    }),
+                    "assistant" => cx.block(ui, lang.tr("AI assistant"), |ui| {
+                        app.assistant_preferences(ui);
+                    }),
+                    _ => appearance(ui, cx, app, &mut prefs),
                 }
             });
-            ui.add_space(12.0);
-            let page = app.preferences_page;
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                ui.set_height(height);
-                ScrollArea::both()
-                    .id_salt(("onda_preferences", page))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width((ui.available_width() - 16.0).max(340.0));
-                        match page {
-                            1 => {
-                                ui.heading(lang.tr("Plug-ins"));
-                                app.plugin_preferences(ui, look);
-                            }
-                            2 => {
-                                ui.heading(lang.tr("AI assistant"));
-                                app.assistant_preferences(ui);
-                            }
-                            _ => appearance(ui, app, look, &mut prefs),
-                        }
-                    });
-            });
         });
+        app.preference_state = state;
     });
+    if close {
+        app.preference_state.query.clear();
+    }
     if prefs != app.prefs {
         app.prefs = prefs;
         app.save_prefs();
@@ -118,52 +130,43 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
     close
 }
 
-fn appearance(ui: &mut Ui, app: &mut App, look: &Look, prefs: &mut crate::prefs::Prefs) {
+fn appearance(ui: &mut Ui, cx: &Cx, app: &mut App, prefs: &mut crate::prefs::Prefs) {
     let lang = app.lang();
-    ui.heading(lang.tr("Appearance"));
-    ui.horizontal(|ui| {
-        for (value, name) in [
-            (Theme::System, lang.tr("System")),
-            (Theme::Light, lang.tr("Light")),
-            (Theme::Dark, lang.tr("Dark")),
-        ] {
-            if creator::tab(ui, look, name, prefs.theme == value).clicked() {
-                prefs.theme = value;
-            }
-        }
-    });
-    ui.add_space(12.0);
-    ui.label(RichText::new(lang.tr("App icon")).strong());
-    ui.add_space(4.0);
-    if nodalia_app_icon::preferences(ui, lang.id()) {
-        app.icon_changed();
+    let system = pictures::theme_system(Accent::Onda);
+    let light = pictures::theme(Mode::Light, Accent::Onda);
+    let dark = pictures::theme(Mode::Dark, Accent::Onda);
+    let cards = [
+        Card::new(lang.tr("System"), &system),
+        Card::new(lang.tr("Light"), &light),
+        Card::new(lang.tr("Dark"), &dark),
+    ];
+    let choices = [Theme::System, Theme::Light, Theme::Dark];
+    let index = choices.iter().position(|v| *v == prefs.theme).unwrap_or(0);
+    if let Some(i) = cx.cards(ui, lang.tr("Theme"), "", &cards, index) {
+        prefs.theme = choices[i];
     }
-    ui.add_space(12.0);
-    ui.label(RichText::new(lang.tr("Language")).strong());
-    ui.horizontal(|ui| {
-        for (value, name) in [
-            (None, lang.tr("System")),
-            (Some(Lang::En), "English"),
-            (Some(Lang::Es), "Español"),
-        ] {
-            if creator::tab(ui, look, name, prefs.language == value).clicked() {
-                prefs.language = value;
-            }
-        }
-    });
+    let names = [lang.tr("System"), "Español", "English"];
+    let languages = [None, Some(Lang::Es), Some(Lang::En)];
+    let index = languages.iter().position(|v| *v == prefs.language).unwrap_or(0);
+    if let Some(i) = cx.choice(ui, lang.tr("Language"), "", &names, index) {
+        prefs.language = languages[i];
+    }
     if crate::chrome::NDL_CONTROLS_POSSIBLE {
-        ui.add_space(12.0);
-        ui.label(RichText::new(lang.tr("Window")).strong());
-        ui.checkbox(
-            &mut prefs.native_controls,
+        cx.switch(
+            ui,
             lang.tr("Use the desktop's own title bar"),
-        );
-        ui.label(
-            RichText::new(lang.tr("Applies the next time Onda starts."))
-                .small()
-                .color(color(look.palette.text_secondary)),
+            lang.tr("Applies the next time Onda starts."),
+            &mut prefs.native_controls,
         );
     }
+    cx.section(ui, lang.tr("Window"), |ui| {
+        cx.block(ui, lang.tr("App icon"), |ui| {
+            ui.label(RichText::new(lang.tr("App icon")).strong());
+            if nodalia_app_icon::preferences(ui, lang.id()) {
+                app.icon_changed();
+            }
+        });
+    });
 }
 
 fn shortcuts(ctx: &Context, lang: Lang, look: &Look) -> bool {
@@ -365,6 +368,7 @@ fn recover(ctx: &Context, app: &mut App, look: &Look, path: &Path, untitled: boo
 #[test]
 fn preference_pages_keep_the_same_frame() {
     let ctx = Context::default();
+    ctx.set_fonts(engineering::font_definitions());
     let mut app = App::new(crate::Options::default());
     app.overlay = Overlay::Preferences;
     let id = egui::Id::unique("onda_prefs");
@@ -372,8 +376,8 @@ fn preference_pages_keep_the_same_frame() {
     for size in [small, egui::vec2(1440.0, 900.0)] {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut initial = None;
-        for page in [0, 1, 2, 0] {
-            app.preferences_page = page;
+        for page in ["look", "plugins", "assistant", "look"] {
+            app.preference_state.page = page.to_owned();
             for tick in 0..3 {
                 let input = egui::RawInput {
                     screen_rect: Some(screen),
