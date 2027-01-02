@@ -106,8 +106,13 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
         let mut state = std::mem::take(&mut app.preference_state);
         let style = engineering::Look::new(look.palette);
         preference_view(ui, |ui| {
-            preferences::show(ui, &style, &pages, &mut state, &labels, |ui, cx, page| {
-                match page {
+            preferences::show(
+                ui,
+                &style,
+                &pages,
+                &mut state,
+                &labels,
+                |ui, cx, page| match page {
                     "plugins" => cx.block(ui, lang.tr("Plug-ins"), |ui| {
                         app.plugin_preferences(ui, look);
                     }),
@@ -115,8 +120,8 @@ fn preferences(ctx: &Context, app: &mut App, look: &Look) -> bool {
                         app.assistant_preferences(ui);
                     }),
                     _ => appearance(ui, cx, app, &mut prefs),
-                }
-            });
+                },
+            );
         });
         app.preference_state = state;
     });
@@ -147,7 +152,10 @@ fn appearance(ui: &mut Ui, cx: &Cx, app: &mut App, prefs: &mut crate::prefs::Pre
     }
     let names = [lang.tr("System"), "Español", "English"];
     let languages = [None, Some(Lang::Es), Some(Lang::En)];
-    let index = languages.iter().position(|v| *v == prefs.language).unwrap_or(0);
+    let index = languages
+        .iter()
+        .position(|v| *v == prefs.language)
+        .unwrap_or(0);
     if let Some(i) = cx.choice(ui, lang.tr("Language"), "", &names, index) {
         prefs.language = languages[i];
     }
