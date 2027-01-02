@@ -52,12 +52,14 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | AI1 | Scripts over the command set, all or nothing, one undo step | functional | UI (File > Run script), `onda-cli script` | 2 (`a_script_is_one_change_and_can_use_earlier_results`, `a_failed_script_leaves_the_project_and_its_history_as_they_were`, `a_script_cannot_reach_files_or_the_history`, `a_script_edits_the_project_or_leaves_it_alone`) | a list of commands, no loops or conditions; no file commands |
 | AI2 | MCP server over the open window or a project file | experimental | `onda --mcp`, `onda-cli mcp` | 1 (`assistant` tests, `mcp_reads_and_edits_the_project_over_standard_input`); the open window tried by hand under Xvfb | not tried with a third-party agent |
 | AI3 | AI assistant in the app | experimental | UI (assistant panel, Preferences) | 1 for its tools; the panel seen under Xvfb | never run against a real provider |
-| UI2 | Creator start sheets and recent projects | experimental | Home, sample rate, imports and recent project menu | 1 | Desktop review pending |
-| UI3 | System language | experimental | Automatic English or Spanish, Preferences and `--lang` | 1 | Native macOS and Windows checks pending |
 | UI1 | Creator Home, integrated title bar and Preferences | experimental | Launch without a file, Home, Preferences | 0 | Desktop checks pending |
 | S1 | Session view (clip launching) | planned | | 0 | |
+| UI2 | Creator start sheets and recent projects | experimental | Home, sample rate, imports and recent project menu | 1 | Desktop review pending |
+| UI3 | System language | experimental | Automatic English or Spanish, Preferences and `--lang` | 1 | Native macOS and Windows checks pending |
 
 ## Revision history
+
+Revision 14 (2027-01-02) adds the shared Creator start screen, sample-rate presets and native language selection, including the desktop menu on Linux.
 
 | Date | Rev | Change |
 |---|---|---|
@@ -74,4 +76,3 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | 2026-12-31 | 11 | Plug-in scans are remembered, and new files are read several at a time (G2). |
 | 2026-12-31 | 12 | Takes are written to disk while recording, and one cut short is offered back at the next start (A2). |
 | 2027-01-02 | 13 | Creator Home, recent projects, platform controls and separate preference pages. |
-| 2027-01-02 | 14 | Shared Creator start screen, sample-rate presets and native preferred languages. |

@@ -179,6 +179,8 @@ mod tests {
             ..Default::default()
         });
         app.history = Default::default();
+        app.prefs.language = Some(Lang::En);
+        app.apply_language();
         assert_eq!(app.lang(), Lang::Es);
         for size in [vec2(900.0, 560.0), vec2(1440.0, 900.0)] {
             let input = egui::RawInput {
