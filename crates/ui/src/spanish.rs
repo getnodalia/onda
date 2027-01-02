@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Sorted by the English text, for binary search.
 const SPANISH: &[(&str, &str)] = &[
+    ("44.1 kHz", "44,1 kHz"),
     ("A plug-in is left out", "Se ha dejado fuera un plugin"),
     ("AI assistant", "Asistente de IA"),
     ("About Onda", "Acerca de Onda"),
@@ -22,6 +23,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Arrangement", "Arreglo"),
     ("Attack", "Ataque"),
     ("Audio", "Audio"),
+    ("Audio CD", "CD de audio"),
     ("Audio files", "Archivos de audio"),
     ("Audio starts when you press play", "El audio arranca al pulsar reproducir"),
     ("Audio track", "Pista de audio"),
@@ -117,6 +119,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("Help", "Ayuda"),
     ("Hidden", "Oculta"),
     ("High gain", "Ganancia de agudos"),
+    ("High resolution", "Alta resolución"),
     ("High shelf", "Estante de agudos"),
     ("High-pass", "Paso alto"),
     ("Hold", "Mantenimiento"),

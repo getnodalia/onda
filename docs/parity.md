@@ -1,7 +1,7 @@
 # Parity matrix
 
 ```text
-Matrix revision: 12 · Reviewed: 2026-12-31 · App version at review: 0.1.0
+Matrix revision: 14 · Reviewed: 2027-01-02 · App version at review: 0.2.0
 Method version: 1 (see Method) · Targets: Ableton Live, Logic Pro, Pro Tools, FL Studio, REAPER
 (reference behaviour from general product knowledge; their documentation not yet read)
 Platforms verified: Linux build and headless tests; no sound card, no macOS or Windows
@@ -54,8 +54,12 @@ Readiness for real work: **not evaluated**; no session has run on real hardware.
 | AI3 | AI assistant in the app | experimental | UI (assistant panel, Preferences) | 1 for its tools; the panel seen under Xvfb | never run against a real provider |
 | UI1 | Creator Home, integrated title bar and Preferences | experimental | Launch without a file, Home, Preferences | 0 | Desktop checks pending |
 | S1 | Session view (clip launching) | planned | | 0 | |
+| UI2 | Creator start sheets and recent projects | experimental | Home, sample rate, imports and recent project menu | 1 | Desktop review pending |
+| UI3 | System language | experimental | Automatic English or Spanish, Preferences and `--lang` | 1 | Native macOS and Windows checks pending |
 
 ## Revision history
+
+Revision 14 (2027-01-02) adds the shared Creator start screen, sample-rate presets and native language selection, including the desktop menu on Linux.
 
 | Date | Rev | Change |
 |---|---|---|

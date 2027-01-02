@@ -9,18 +9,24 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// From `LANG` and friends.
+    /// Finder and the Windows shell need not set LANG. Ask the platform for
+    /// its preferred UI languages, in order, only when no override is set.
     pub fn system() -> Self {
-        let code = ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .iter()
-            .filter_map(|v| std::env::var(v).ok())
-            .find(|v| !v.is_empty())
-            .unwrap_or_default();
-        if code.starts_with("es") {
-            Self::Es
-        } else {
-            Self::En
+        Self::preferred(sys_locale::get_locales())
+    }
+
+    fn preferred(locales: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        for locale in locales {
+            let code = locale.as_ref().trim();
+            let base = code.split(['-', '_', '.', '@']).next().unwrap_or_default();
+            if base.eq_ignore_ascii_case("es") {
+                return Self::Es;
+            }
+            if base.eq_ignore_ascii_case("en") {
+                return Self::En;
+            }
         }
+        Self::default()
     }
 
     pub fn id(self) -> &'static str {
@@ -47,6 +53,17 @@ include!("spanish.rs");
 #[cfg(test)]
 mod tests {
     use super::{Lang, SPANISH};
+
+    #[test]
+    fn follows_the_first_supported_system_language() {
+        for code in ["es", "es-ES", "ES-419", "es_MX.UTF-8", " es_ES@euro "] {
+            assert_eq!(Lang::preferred([code, "en"]), Lang::Es);
+        }
+        assert_eq!(Lang::preferred(["ca-ES", "es-ES", "en"]), Lang::Es);
+        assert_eq!(Lang::preferred(["en-GB", "es"]), Lang::En);
+        assert_eq!(Lang::preferred(["", "est", "C.UTF-8", "fr"]), Lang::En);
+        assert_eq!(Lang::preferred(std::iter::empty::<&str>()), Lang::En);
+    }
 
     /// Every literal given to `tr` in this crate.
     fn literals() -> Vec<String> {
